@@ -18,7 +18,7 @@ Kali tooling, repositories and updates keep working normally.
 
 - **AmirHossein Zarei** (امیرحسین زارعی) - `A-z-exe`
 - GitHub: [github.com/A-z-exe](https://github.com/A-z-exe)
-- Project page: [a-z-exe.github.io/bbt-os](https://a-z-exe.github.io/bbt-os/)
+- Project page: [github.com/A-z-exe/bbt-os](https://github.com/A-z-exe/bbt-os)
 - Email: 207771865+A-z-exe@users.noreply.github.com
 - Upstream: [Kali Linux](https://www.kali.org/) by OffSec (not affiliated)
 
