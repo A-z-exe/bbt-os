@@ -446,6 +446,10 @@ def build_actions() -> list[dict]:
         "wpscan -> nuclei for an authorized WordPress site",
         tool="bbt-workflow", icon="puzzle", dialog="wordpress",
         keywords="wpscan wordpress wp plugin theme")
+    add("Web / Recon", "Exploit phase",
+        "Run bbt-exploit on latest findings (scope-gated, safe verification only)",
+        tool="bbt-exploit", icon="flame", dialog="exploit",
+        keywords="exploit poc rce xss sqli ssrf lfi verify evidence")
     add("Web / Recon", "httpx", "HTTP probing, titles, tech and status codes",
         "httpx -h 2>&1 | head -n 60", "httpx", icon="pulse",
         keywords="httpx http probe")
@@ -969,6 +973,8 @@ class BBTWindow(Gtk.Window):
         dialog = action.get("dialog")
         if dialog == "hunt":
             self.dialog_hunt()
+        elif dialog == "exploit":
+            self.dialog_exploit()
         elif dialog == "web":
             self.dialog_web()
         elif dialog == "wordpress":
@@ -1114,6 +1120,68 @@ class BBTWindow(Gtk.Window):
         if deep_flag:
             command += " --deep"
         launch_terminal("BBT auto hunt", command, self)
+
+    def dialog_exploit(self) -> None:
+        if not shutil.which("bbt-exploit"):
+            show_error("bbt-exploit is not installed.
+
+Run: sudo bbt-os-refresh --no-upgrade", self)
+            return
+        dialog = Gtk.Dialog(title="Exploit phase", transient_for=self, modal=True)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Run exploit", Gtk.ResponseType.OK)
+        dialog.set_default_size(540, 250)
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(14)
+
+        target_entry = Gtk.Entry()
+        target_entry.set_placeholder_text("example.com or https://app.example.com")
+        scope_entry = Gtk.Entry()
+        scope_entry.set_text(str(SCOPE_FILE))
+        safe_check = Gtk.CheckButton(label="Safe-only (verification PoC only, no destructive payloads)")
+        safe_check.set_active(True)
+        auth_check = Gtk.CheckButton(label="I have written authorization for this target")
+
+        box.pack_start(caption("Target host / URL"), False, False, 0)
+        box.pack_start(target_entry, False, False, 0)
+        box.pack_start(caption("Scope file"), False, False, 0)
+        box.pack_start(scope_entry, False, False, 0)
+        box.pack_start(safe_check, False, False, 0)
+        box.pack_start(auth_check, False, False, 0)
+        note = Gtk.Label(
+            label="Reads nuclei/dalfox/nikto/ffuf/commix output from ~/bbt/runs/latest and runs safe PoCs. No destructive exploitation.",
+            xalign=0)
+        note.set_line_wrap(True)
+        note.get_style_context().add_class("muted")
+        box.pack_start(note, False, False, 0)
+
+        dialog.show_all()
+        response = dialog.run()
+        values = (target_entry.get_text().strip(), scope_entry.get_text().strip(),
+                  safe_check.get_active(), auth_check.get_active())
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        value, scope_path, safe_flag, authorized = values
+        if not re.fullmatch(r"[A-Za-z0-9._~:/?#[]@!\$&'()*+,;=%-]+", value):
+            show_error("Enter a domain or URL such as example.com.", self)
+            return
+        if not os.path.isfile(scope_path):
+            show_error(f"Scope file not found:
+{scope_path}", self)
+            return
+        if not authorized:
+            show_error("Tick the authorization checkbox first.", self)
+            return
+        argv = ["bbt-exploit", "--scope", scope_path, "--authorized"]
+        if safe_flag:
+            argv.append("--safe-only")
+        latest_runs = Path.home() / "bbt" / "runs" / "latest"
+        if latest_runs.is_symlink() or latest_runs.is_dir():
+            argv += ["--run-dir", str(latest_runs)]
+        else:
+            argv += ["--target", value]
+        launch_terminal("BBT exploit phase", shlex.join(argv), self)
 
     def dialog_web(self) -> None:
         if not which("bbt-workflow"):

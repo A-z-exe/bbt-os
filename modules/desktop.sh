@@ -27,6 +27,18 @@ install_desktop() {
         log "Installed $(find /usr/share/bbt-os/icons -name '*.svg' | wc -l) launcher icons"
     fi
 
+    # Install exploitation phase scripts and templates
+    if [ -f "$HERE/scripts/bbt-exploit.sh" ]; then
+        install -d /usr/share/bbt-os/scripts
+        install -m 755 "$HERE/scripts/bbt-exploit.sh" /usr/share/bbt-os/scripts/bbt-exploit.sh
+        log "Installed bbt-exploit.sh"
+    fi
+    if [ -d "$HERE/exploit-templates" ]; then
+        install -d /usr/share/bbt-os/exploit-templates
+        install -m 755 "$HERE/exploit-templates/"*.sh /usr/share/bbt-os/exploit-templates/
+        log "Installed $(find /usr/share/bbt-os/exploit-templates -name '*.sh' | wc -l) exploit templates"
+    fi
+
     log "Installing launcher and command wrappers"
     cat >/usr/local/bin/bbt-os-launcher <<'EOF'
 #!/usr/bin/env bash
@@ -61,6 +73,12 @@ EOF
 exec bash /opt/bbt-os/scripts/bbt-os-cursor.sh "$@"
 EOF
     chmod 755 /usr/local/bin/bbt-os-cursor
+
+    cat >/usr/local/bin/bbt-exploit <<'EOF'
+#!/usr/bin/env bash
+exec bash /opt/bbt-os/scripts/bbt-exploit.sh "$@"
+EOF
+    chmod 755 /usr/local/bin/bbt-exploit
 
     install -m 644 "$HERE/menu/bbt-os.desktop" /usr/share/applications/bbt-os.desktop
 

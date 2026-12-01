@@ -58,6 +58,7 @@ run() { log "$*"; timeout "${TIMEOUT:-300}" "$@" || true; }
 
 log "Scope verified: $TARGET"
 printf '%s\n' "$TARGET" >"$RECON/target.txt"
+cp "$SCOPE" "$RECON/scope.txt"
 
 # 1) Passive/active subdomain discovery for domains; direct for IPs.
 if [[ "$TARGET" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -96,7 +97,15 @@ if [ "$QUICK" -eq 0 ]; then
     run commix --url="$(head -1 "$RECON/alive.txt")" --batch -o "$SCAN/commix.txt"
 fi
 
-# 5) Safe, manual-verification PoC hints (never destructive).
+# 5) Exploitation phase - verify findings, capture PoC evidence.
+if [ -f "/usr/share/bbt-os/scripts/bbt-exploit.sh" ]; then
+    EXPLOIT_ARGS="--run-dir $OUT --scope $SCOPE --authorized --safe-only"
+    run bash "/usr/share/bbt-os/scripts/bbt-exploit.sh" $EXPLOIT_ARGS || warn "exploit phase skipped"
+else
+    log "bbt-exploit.sh not installed; skipping exploitation phase"
+fi
+
+# 6) Manual-verification PoC hints.
 {
     echo "# Manual verification hints"
     echo
@@ -104,8 +113,14 @@ fi
     echo "- Injection: replay commix/sqlmap candidates with --batch."
     echo "- Misconfig: review nuclei info/severity:info findings."
     echo "- Exploitation: use msfconsole only inside the authorized scope."
+    if [ -f "$EXPLOIT/exploitation-report.md" ]; then
+        echo
+        echo "## Auto-generated PoC report"
+        echo
+        head -n 30 "$EXPLOIT/exploitation-report.md"
+    fi
 } >"$EXPLOIT/poc-hints.md"
 
-# 6) Report.
+# 7) Report.
 python3 "$(dirname "$0")/bbt-report.py" --target "$TARGET" --out "$OUT"
 log "Done. Report: $OUT/report/report.md"
