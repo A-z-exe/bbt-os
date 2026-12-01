@@ -2,6 +2,28 @@
 
 All notable changes to BBT OS are documented in this file.
 
+## 2.8.0
+
+### Added — Android (Termux) install
+- `scripts/bbt-os-termux.sh` + `install-termux.sh`: install BBT OS on an Android
+  phone/tablet inside Termux. Sets up a Kali userland under `proot-distro`
+  (no root, no custom recovery) and applies the overlay headlessly.
+- Installs `bbt` and `bbt-shell` launchers on the Termux side; re-running the
+  script updates the install (apt layers are idempotent).
+- Works fully offline-first: the Kali rootfs is cached under
+  `$PREFIX/var/lib/proot-distro/installed-rootfs/kali` and reused on re-run.
+
+### Added — headless / container mode
+- `provision.sh --headless`: no desktop, systemd, kernel, boot, lock, smartcard,
+  wifi, MobSF or Windows/AD layers — keeps web + Android-analysis + toolkit +
+  workflows + audit. Pins the target to root for proot/chroot installs.
+- The systemd services block is now guarded, so provisioning no longer errors in
+  containers/proot where systemd is absent.
+
+### Changed
+- Project page (`docs/index.html`, `gh-pages`) refreshed for v2.8.0.
+- Bumped `VERSION` from 2.7.0 to 2.8.0.
+
 ## 2.7.0
 
 ### Added — automated hunting

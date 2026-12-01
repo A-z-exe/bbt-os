@@ -26,9 +26,18 @@ DO_KERNEL=1
 DO_WIFI=1
 DO_WORKFLOWS=1
 DO_AUDIT=1
+DO_HEADLESS=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --headless)
+            # No desktop / systemd / hardware: for containers, chroots and the
+            # Termux+proot Android install. Keeps the web + Android-analysis +
+            # toolkit + workflow + audit layers, drops everything that needs a
+            # real init system, display or kernel.
+            DO_HEADLESS=1
+            DO_UPGRADE=0; DO_DESKTOP=0; DO_BRANDING=0; DO_BOOT=0; DO_LOCK=0
+            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0 ;;
         --no-upgrade)  DO_UPGRADE=0 ;;
         --no-web)      DO_WEB=0 ;;
         --no-android)  DO_ANDROID=0 ;;
@@ -53,6 +62,7 @@ BBT OS $VERSION installer
 
 Usage: sudo bash install.sh [options]
 
+  --headless         no desktop/systemd/hardware (containers, chroot, Termux)
   --no-upgrade       skip apt full-upgrade
   --no-web           skip web/recon tools and database refresh
   --no-android       skip Android tools (adb, apktool, jadx, frida, scrcpy)
@@ -96,7 +106,17 @@ echo "=== BBT OS $VERSION provisioning: $(date -Is) ==="
 
 # shellcheck source=modules/common.sh
 source "$HERE/modules/common.sh"
-detect_target_user
+if [ "$DO_HEADLESS" = 1 ]; then
+    # Inside proot/chroot we are root with no desktop user; pin the target so
+    # run_as_user / package installs resolve to root instead of a missing user.
+    TARGET_USER=root
+    TARGET_HOME=/root
+    TARGET_GROUP=root
+    TARGET_UID=0
+    export TARGET_USER TARGET_HOME TARGET_GROUP TARGET_UID
+else
+    detect_target_user
+fi
 log "Install user: $TARGET_USER ($TARGET_HOME)"
 
 # ---------------------------------------------------------------------------
@@ -210,11 +230,15 @@ fi
 # ---------------------------------------------------------------------------
 # services
 # ---------------------------------------------------------------------------
-step "Services"
-systemctl enable --now ssh >/dev/null 2>&1 || warn "SSH could not be enabled"
-systemctl restart open-vm-tools >/dev/null 2>&1 || true
-loginctl enable-linger "$TARGET_USER" >/dev/null 2>&1 || true
-ok "ssh, open-vm-tools and linger"
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    step "Services"
+    systemctl enable --now ssh >/dev/null 2>&1 || warn "SSH could not be enabled"
+    systemctl restart open-vm-tools >/dev/null 2>&1 || true
+    loginctl enable-linger "$TARGET_USER" >/dev/null 2>&1 || true
+    ok "ssh, open-vm-tools and linger"
+else
+    log "systemd not available (container/proot); skipping service enablement"
+fi
 
 # ---------------------------------------------------------------------------
 # verification
@@ -251,6 +275,12 @@ done
 
 echo
 echo "=== Done: $(date -Is) ==="
-echo "Log out and back in (or reboot) once to apply identity, wallpaper and cursor."
-echo "Launch: search for \"BBT OS\" in the menu, or run: bbt-os"
-echo "Refresh later with: sudo bbt-os-refresh"
+if [ "$DO_HEADLESS" = 1 ]; then
+    echo "Headless install complete (no desktop/systemd pieces)."
+    echo "Launch the toolkit with: bbt --help   (or: bbt-os-doctor)"
+    echo "Refresh later with: bash refresh.sh --headless"
+else
+    echo "Log out and back in (or reboot) once to apply identity, wallpaper and cursor."
+    echo "Launch: search for \"BBT OS\" in the menu, or run: bbt-os"
+    echo "Refresh later with: sudo bbt-os-refresh"
+fi

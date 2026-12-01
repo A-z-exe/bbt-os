@@ -70,9 +70,28 @@ The installer is idempotent and logs to `/var/log/bbt-os-provision.log`.
 Log out and back in (or reboot) once so hostname, wallpaper and cursor changes
 reach the graphical session.
 
+### Install on Android (Termux)
+
+BBT OS runs on an Android phone or tablet inside **Termux** — no root, no custom
+recovery. It installs a Kali userland under `proot-distro` and applies the BBT OS
+overlay headlessly (web + Android-analysis + toolkit + workflows + audit).
+
+```bash
+pkg install -y git
+git clone https://github.com/A-z-exe/bbt-os.git
+bash bbt-os/install-termux.sh
+```
+
+Then use `bbt --help` (toolkit) or `bbt-shell` (root shell in the Kali userland).
+The Kali rootfs is cached under `$PREFIX/var/lib/proot-distro/installed-rootfs/kali`;
+re-running the installer updates it (apt layers are idempotent). Any `--no-*` /
+`--web-only` option from below is passed straight through, e.g.
+`bash bbt-os/install-termux.sh --web-only`.
+
 ### Install options
 
 ```text
+--headless         no desktop/systemd/hardware (containers, chroot, Termux)
 --no-upgrade       skip apt full-upgrade
 --no-web           skip web/recon tools and database refresh
 --no-android       skip Android tools

@@ -22,9 +22,14 @@ DO_KERNEL=1
 DO_WIFI=1
 DO_WORKFLOWS=1
 DO_AUDIT=1
+DO_HEADLESS=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --headless)
+            DO_HEADLESS=1
+            DO_UPGRADE=0; DO_DESKTOP=0; DO_BOOT=0; DO_LOCK=0
+            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0 ;;
         --no-upgrade) DO_UPGRADE=0 ;;
         --no-web)     DO_WEB=0 ;;
         --no-android) DO_ANDROID=0 ;;
@@ -47,6 +52,7 @@ BBT OS $VERSION refresh
 
 Usage: sudo bbt-os-refresh [options]
 
+  --headless     no desktop/systemd/hardware (containers, chroot, Termux)
   --no-upgrade   skip apt full-upgrade
   --no-web       skip web packages and database refresh
   --no-android   skip Android packages
@@ -83,7 +89,15 @@ echo "=== BBT OS $VERSION refresh: $(date -Is) ==="
 
 # shellcheck source=modules/common.sh
 source "$HERE/modules/common.sh"
-detect_target_user
+if [ "$DO_HEADLESS" = 1 ]; then
+    TARGET_USER=root
+    TARGET_HOME=/root
+    TARGET_GROUP=root
+    TARGET_UID=0
+    export TARGET_USER TARGET_HOME TARGET_GROUP TARGET_UID
+else
+    detect_target_user
+fi
 
 if ! apt-get update "${APT_OPTS[@]}"; then
     warn "apt update failed; continuing with existing package lists"
@@ -167,3 +181,8 @@ if [ "$DO_LOCK" = 1 ]; then
 fi
 
 echo "=== refresh done: $(date -Is) ==="
+if [ "$DO_HEADLESS" = 1 ]; then
+    echo "Headless refresh complete."
+else
+    echo "Log out and back in (or reboot) once to apply any desktop assets."
+fi
