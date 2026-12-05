@@ -2,6 +2,15 @@
 
 All notable changes to BBT OS are documented in this file.
 
+## 2.8.1
+
+### Added — bug disclosure & report resources
+- New README section listing the disclosure/report sources used to track fresh
+  web bugs: HackerOne disclosed reports, HackerOne Hacktivity, Bugcrowd
+  disclosures, NVD, BugBountyHunter disclosed reports and HuntDeck.
+- Reminder that public disclosures are for learning and authorized testing only;
+  a public report does not grant permission to test the same target.
+
 ## 2.8.0
 
 ### Added — Android (Termux) install

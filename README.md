@@ -54,10 +54,20 @@ Additional desktop work:
 - Double-click installation for `.deb`, `.AppImage`, `.run` and `.sh` files,
   with an explicit confirmation dialog before anything is installed or run.
 
-## Install
+## Bug disclosure & report resources
 
-Requirements: a stock **Kali Linux Rolling** installation (XFCE desktop is the
-supported session), network access and about 20 GB of free disk for the tool
+For tracking fresh web bugs and reading real disclosed reports, these sources are useful:
+
+- **HackerOne Disclosed Reports** — archive of disclosed reports; search by severity, weakness type and program.
+- **HackerOne Hacktivity** — public reports on HackerOne itself.
+- **Bugcrowd Disclosures** — public disclosures from Bugcrowd programs.
+- **NVD** — CVE-registered vulnerabilities; useful for checking vulnerable versions and patches.
+- **BugBountyHunter: Disclosed Reports** — public reports grouped by bug type.
+- **HuntDeck disclosed reports** — review the archive sorted by date for the newest cases.
+
+Use disclosures for learning and testing in authorized environments only. A public report does not imply permission to test the same target.
+
+## Install
 sets and MobSF image.
 
 ```bash
