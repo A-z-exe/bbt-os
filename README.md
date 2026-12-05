@@ -32,7 +32,7 @@ Kali tooling, repositories and updates keep working normally.
 | **Android** | adb, fastboot, apktool, jadx + JADX GUI, apksigner, dex2jar, jd-gui, scrcpy, frida-tools, objection, MobSF (Docker), `bbt-android-recovery` for device state, data copy and owned-device lock removal |
 | **Windows / AD** | Impacket, NetExec, Evil-WinRM, Responder, Enum4linux-ng, BloodHound.py |
 | **Smart card / NFC** | PC/SC readers (`pcsc_scan`, OpenSC), ATR and PKCS#15/PIV certificates, NFC tag scan, NDEF read/write and MIFARE dump (authorized cards only) |
-| **Workflows** | `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
+| **Workflows** | `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-audit`: passive web security audit (TLS, headers, cookies, redirects, sensitive paths); `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
 | **Bounty / income** | `bbt-bounty`: program workspaces, path-aware scope, report quality gate (PoC, evidence, impact, excluded classes), CVSS v3.1 scoring, submission ledger and per-program earnings |
 | **Kernel / drivers** | headers, DKMS build tools, Wi-Fi/NFC firmware, `cfg80211`/`mac80211`/`nfc` modules, regdb, `rfkill`, open-vm-tools, `bbt-ktune` for reversible scan tuning |
 | **Toolkit** | [BBT Toolkit](https://github.com/A-z-exe/BugBountyToolkit) with scope-gated `-m auto` orchestration |
@@ -473,6 +473,42 @@ bbt-surface --scope ~/scope.txt --check-scope https://api.example.com/srv/app/it
 Signals are written to `findings.txt` and clearly marked as *to verify*; the
 tool never claims a vulnerability on its own. Output goes to
 `~/bbt/runs/surface-<host>-<time>/` and `~/bbt/runs/latest-surface`.
+
+## Web security audit (passive)
+
+`bbt-audit` runs a safe, scope-gated passive security audit against an
+authorized web target — no exploitation, no injection, no brute force. It
+checks TLS configuration, security headers, cookie flags, redirect behaviour
+(HTTP→HTTPS), sensitive paths (`.git/`, `.env`, `api/`, `vendor/`, admin
+panels), information disclosure (`Server`, `X-Powered-By`), and discovery files
+(`robots.txt`, `sitemap.xml`). Every request is scoped; redirect chains that
+leave scope abort that branch. Output is a Markdown report with a coloured
+summary table (🔴 🟠 🟡 🟢) and a `run` directory with raw evidence.
+
+```bash
+# Audit a target, print report to stdout and save to ~/bbt/audit-<host>-<time>/
+bbt-audit --target https://app.example.com --scope ~/scope.txt --authorized
+
+# Save report to a custom directory
+bbt-audit --target sasilver.ir --scope ~/scope.txt --authorized --outdir ~/bbt
+
+# Check if a URL is inside scope without auditing
+bbt-audit --check-scope https://api.example.com/srv/app/items --scope ~/scope.txt
+```
+
+| Check | What it verifies |
+| --- | --- |
+| TLS | certificate subject/issuer/expiry, days remaining (<14 days = ⚠️) |
+| Redirects | HTTP serves content (🔴) vs 301/302 to HTTPS (✅); no HSTS warning |
+| Headers | HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy, X-XSS-Protection |
+| Cookies | Secure, HttpOnly, SameSite flags on every `Set-Cookie` |
+| Info disclosure | `Server`, `X-Powered-By` — warns if backend version exposed |
+| Sensitive paths | `.git/HEAD`, `.env`, `api/`, `vendor/`, `admin/login.php`, `phpmyadmin/`, etc. (200=🔴, 403=✅) |
+| Discovery | `robots.txt`, `sitemap.xml` presence |
+
+Reports are written to `~/bbt/audit-<host>-<time>/report.md` and symlinked
+as `~/bbt/runs/latest-audit`. The launcher has **Audit → Web security audit**,
+**Audit → Audit with report output**, and **Audit → Open audit reports**.
 
 ## Bounty workspace
 

@@ -607,6 +607,19 @@ def build_actions() -> list[dict]:
         win_helper_command(), icon="usb",
         keywords="windows exe smart card rdp certutil relay vpcd payload usb")
 
+    # -------------------------------------------------------------- Audit
+    add("Audit", "Web security audit",
+        "Passive security audit for an authorized target (TLS, headers, cookies, sensitive paths)",
+        "bbt-audit --target <URL> --scope ~/scope.txt --authorized", "bbt-audit", icon="pulse",
+        keywords="audit security headers tls cookie scope authorized")
+    add("Audit", "Audit with report output",
+        "Run audit and save Markdown report to ~/bbt/audit-<target>-<timestamp>/",
+        "bbt-audit --target <URL> --scope ~/scope.txt --authorized --outdir ~/bbt", "bbt-audit", icon="doc",
+        keywords="audit report markdown output directory")
+    add("Audit", "Open audit reports", "Open the audit results directory",
+        "mkdir -p ~/bbt/audit && xdg-open ~/bbt/audit", gui=True, icon="folder",
+        keywords="audit reports open folder")
+
     # -------------------------------------------------------------- System
     add("System", "Kernel report", "Running kernel, headers and module status",
         "uname -a; echo; ls -1 /lib/modules; echo; "
@@ -1944,6 +1957,7 @@ def main() -> int:
               f"bounty={'ok' if which('bbt-bounty') else 'missing'} "
               f"ktune={'ok' if which('bbt-ktune') else 'missing'} "
               f"access={'ok' if which('bbt-access') else 'missing'} "
+              f"audit={'ok' if which('bbt-audit') else 'missing'} "
               f"doctor={'ok' if which('bbt-os-doctor') else 'missing'}")
         print(f"icons: {', '.join(str(path) for path in icon_dirs()) or 'none'}")
         print(f"tools: {present}/{len(tools)}")

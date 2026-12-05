@@ -2,6 +2,22 @@
 
 All notable changes to BBT OS are documented in this file.
 
+## 2.8.2
+
+### Added — passive web security audit tool
+- `scripts/bbt-audit.sh`: safe, scope-gated passive web security audit for
+  authorized targets. Checks TLS certificate, HTTP→HTTPS redirect, security
+  headers (HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy,
+  Permissions-Policy), cookie flags (Secure/HttpOnly/SameSite), information
+  disclosure (Server, X-Powered-By), sensitive paths (.git/, .env, admin/,
+  etc.) and discovery files (robots.txt, sitemap.xml). Outputs a Markdown
+  report with coloured summary table to `~/bbt/audit-<host>-<time>/`.
+- Integrated into `modules/workflows.sh` (installation), `provision.sh`
+  (verification loop), and `menu/bbt-os-launcher.py` (new "Audit" category
+  with health-check and three menu items).
+- README documents usage, options and the checks performed.
+- No exploitation, no injection, no brute-force — safe for production.
+
 ## 2.8.1
 
 ### Added — bug disclosure & report resources
