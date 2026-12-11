@@ -4,16 +4,23 @@
 #   bbt-audit --target https://app.example.com --scope ~/scope.txt --authorized
 #   bbt-audit --target sasilver.ir --scope ~/scope.txt
 #   bbt-audit --check-scope https://app.example.com --scope ~/scope.txt
+#   bbt-audit --target ... --scope ~/scope.txt --diff ~/bbt/audit-... --json
 #
 # Audits a single authorized web target WITHOUT sending exploit payloads:
 #   - TLS: certificate subject/issuer/expiry, HSTS, HTTP/2 or HTTP/3
 #   - Security headers: HSTS, CSP, X-Frame-Options, X-Content-Type-Options,
 #     Referrer-Policy, Permissions-Policy, X-XSS-Protection
+#   - Caching headers: Cache-Control, Pragma, Expires (sensitive-page caching)
 #   - Cookie flags: Secure / HttpOnly / SameSite
 #   - Redirect behaviour: HTTP -> HTTPS, trailing-slash redirects, redirect safety
 #   - Sensitive paths: .git/, .env, api/, vendor/, common admin panels
 #   - Information disclosure: Server / X-Powered-By
 #   - robots.txt / sitemap.xml presence
+#
+# Machine-readable output: every run writes summary.tsv (and summary.json with
+# --json, or automatically when jq/python3 is available for CI).
+# --diff PREV compares this run with a previous one (a run dir or summary.tsv)
+# and reports fixed / regressed / changed findings (remediation tracking).
 #
 # Every request is scoped; redirect chains that leave scope abort that branch.
 # No injection, no brute-force, no destructive requests -- safe for production.
@@ -21,7 +28,7 @@ set -uo pipefail
 
 SELF=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
 VERSION="$(cat /usr/share/bbt-os/VERSION 2>/dev/null || echo unknown)"
-TARGET=""; SCOPE=""; AUTHORIZED=0; TIMEOUT=15; CHECK=""; OUTDIR=""
+TARGET=""; SCOPE=""; AUTHORIZED=0; TIMEOUT=15; CHECK=""; OUTDIR=""; DIFF=""; JSON=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) TARGET=${2:-}; shift 2 ;;
@@ -33,6 +40,9 @@ while [ $# -gt 0 ]; do
         --timeout=*) TIMEOUT=${1#*=}; shift ;;
         --outdir) OUTDIR=${2:-}; shift 2 ;;
         --outdir=*) OUTDIR=${1#*=}; shift ;;
+        --diff) DIFF=${2:-}; shift 2 ;;
+        --diff=*) DIFF=${1#*=}; shift ;;
+        --json) JSON=1; shift ;;
         --check-scope) CHECK=${2:-}; shift 2 ;;
         --check-scope=*) CHECK=${1#*=}; shift ;;
         -h|--help) sed -n '2,40p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -49,7 +59,21 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 norm_host() { printf '%s' "$1" | sed -e 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##' -e 's#/.*$##' -e 's/:.*$//'; }
 norm_authority() { printf '%s' "$1" | sed -e 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##' -e 's#/.*$##'; }
-norm_path() { local u=$1; u=${u%%://*}; u=${u#*/}; u=${u#*/}; u=${u#*/}; case "$u" in "") u="/" ;; /*) : ;; *) u="/$u" ;; esac; printf '%s' "$u"; }
+norm_path() {
+    local u=$1
+    # A bare host or host:port (no slash at all) means "the whole host", i.e. root path.
+    case "$u" in
+        */*) : ;;
+        *) printf '%s' "/"; return 0 ;;
+    esac
+    u=${u%%://*}; u=${u#*/}; u=${u#*/}; u=${u#*/}
+    case "$u" in
+        "") u="/" ;;
+        /*) : ;;
+        *) u="/$u" ;;
+    esac
+    printf '%s' "$u"
+}
 
 scope_allows() {
     local host ppath file entry ehost epath
@@ -126,6 +150,93 @@ fetch() {
     cat "$out.code" 2>/dev/null
 }
 
+# ---------- machine-readable findings ----------
+# record <type> <key> <status> [detail]   status: ok|warn|fail|info|na
+FINDINGS=()
+record() {
+    local t=$1 k=$2 s=$3 d=${4:-}
+    [ -z "$d" ] && d="-"
+    FINDINGS+=("$t"$'\t'"$k"$'\t'"$s"$'\t'"$d")
+}
+
+flush_findings() {
+    [ ${#FINDINGS[@]} -gt 0 ] || return 0
+    printf '%s\n' "${FINDINGS[@]}" >"$RUN/summary.tsv"
+    # optional JSON for CI (best effort: python3, then jq)
+    if have python3; then
+        python3 - "$URL" "$RUN/summary.tsv" "$RUN/summary.json" <<'PY' 2>/dev/null || true
+import json, sys
+url, tsv, out = sys.argv[1], sys.argv[2], sys.argv[3]
+rows = []
+with open(tsv) as fh:
+    for line in fh:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) >= 3:
+            rows.append({"type": parts[0], "key": parts[1], "status": parts[2],
+                        "detail": parts[3] if len(parts) > 3 else "-"})
+with open(out, "w") as fh:
+    json.dump({"target": url, "findings": rows}, fh, indent=2)
+PY
+    elif have jq; then
+        jq -Rn --arg target "$URL" \
+            '{target: $target, findings: [inputs | split("\t") |
+                 {type: .[0], key: .[1], status: .[2], detail: (if length > 3 then .[3] else "-" end)}]}' \
+            <"$RUN/summary.tsv" >"$RUN/summary.json" 2>/dev/null || true
+    fi
+}
+
+diff_runs() {
+    # diff_runs <prev-dir-or-tsv>: report fixed/regressed/changed vs previous run
+    local prev=$1 oldtsv=""
+    [ -d "$prev" ] && oldtsv="$prev/summary.tsv"
+    [ -n "$oldtsv" ] && [ -f "$oldtsv" ] || oldtsv="$prev"
+    if [ ! -f "$oldtsv" ]; then
+        warn "diff: previous summary not found: $oldtsv (skip)"
+        return 0
+    fi
+    local -A OLD=() NEWF=()
+    local t k s d
+    while IFS=$'\t' read -r t k s d; do
+        [ -n "$t" ] && OLD["$t/$k"]="$s"
+    done <"$oldtsv"
+    for f in "${FINDINGS[@]}"; do
+        IFS=$'\t' read -r t k s d <<<"$f"
+        [ -n "$t" ] && NEWF["$t/$k"]="$s"
+    done
+
+    echo "## Changes vs previous audit" >>"$RUN/report.md"
+    echo "" >>"$RUN/report.md"
+    echo "- Previous run: \`$oldtsv\`" >>"$RUN/report.md"
+    echo "" >>"$RUN/report.md"
+    local fixed=0 regressed=0 changed=0 added=0 removed=0
+    local key
+    for key in "${!OLD[@]}"; do
+        s=${OLD[$key]}
+        if [ -z "${NEWF[$key]:-}" ]; then
+            echo "- 🔴 removed: \`$key\` (was $s)" >>"$RUN/report.md"; removed=$((removed+1))
+            continue
+        fi
+        [ "${NEWF[$key]}" = "$s" ] && continue
+        case "$s/${NEWF[$key]}" in
+            fail/ok|warn/ok)
+                echo "- ✅ fixed: \`$key\` ($s → ${NEWF[$key]})" >>"$RUN/report.md"; fixed=$((fixed+1)) ;;
+            ok/fail|ok/warn)
+                echo "- 🔴 regressed: \`$key\` ($s → ${NEWF[$key]})" >>"$RUN/report.md"; regressed=$((regressed+1)) ;;
+            *)
+                echo "- 🟠 changed: \`$key\` ($s → ${NEWF[$key]})" >>"$RUN/report.md"; changed=$((changed+1)) ;;
+        esac
+    done
+    for key in "${!NEWF[@]}"; do
+        [ -n "${OLD[$key]:-}" ] && continue
+        echo "- 🆕 new: \`$key\` (${NEWF[$key]})" >>"$RUN/report.md"; added=$((added+1))
+    done
+    if [ $((fixed+regressed+changed+added+removed)) -eq 0 ]; then
+        echo "- no changes in tracked findings" >>"$RUN/report.md"
+    fi
+    echo "" >>"$RUN/report.md"
+    info "diff: $fixed fixed, $regressed regressed, $changed changed, $added new, $removed removed"
+}
+
 # ---------- TLS ----------
 echo "## TLS" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"
@@ -145,15 +256,20 @@ if have openssl; then
             if [ -n "$DAYS" ]; then
                 LEFT=$(( (DAYS - NOW) / 86400 ))
                 if [ "$LEFT" -lt 14 ]; then warn "certificate expires in $LEFT days"; echo "- ⚠️ certificate expires in **$LEFT days**" >>"$RUN/report.md"
-                else echo "- ✅ certificate valid for $LEFT more days" >>"$RUN/report.md"; fi
+                record tls "certificate-expiry" warn "expires in $LEFT days"
+                else echo "- ✅ certificate valid for $LEFT more days" >>"$RUN/report.md"
+                record tls "certificate-expiry" ok "valid for $LEFT days"
+                fi
             fi
         fi
     else
         echo "- ⚠️ could not retrieve certificate (port 443 may be closed)" >>"$RUN/report.md"
+        record tls "certificate" warn "could not retrieve (port 443 closed or TLS not enabled)"
     fi
 else
     warn "openssl not found; skipping TLS check"
     echo "- (openssl not available, TLS check skipped)" >>"$RUN/report.md"
+    record tls "certificate" na "openssl not available"
 fi
 echo "" >>"$RUN/report.md"
 
@@ -165,10 +281,13 @@ if [ "$SCHEME" = "https" ]; then
     if [ "$HTTPCODE" = "200" ]; then
         warn "HTTP (port 80) serves content instead of redirecting"
         echo "- 🔴 **HTTP serves content** (no redirect to HTTPS) — credentials/cookies exposed in plaintext" >>"$RUN/report.md"
+        record redirect "http->https" fail "HTTP serves content, no redirect"
     elif [ "$HTTPCODE" = "301" ] || [ "$HTTPCODE" = "302" ] || [ "$HTTPCODE" = "307" ] || [ "$HTTPCODE" = "308" ]; then
         echo "- ✅ HTTP redirects to HTTPS ($HTTPCODE)" >>"$RUN/report.md"
+        record redirect "http->https" ok "redirects to HTTPS ($HTTPCODE)"
     else
         echo "- ⚠️ HTTP returned $HTTPCODE" >>"$RUN/report.md"
+        record redirect "http->https" warn "HTTP returned $HTTPCODE"
     fi
 fi
 echo "" >>"$RUN/report.md"
@@ -178,17 +297,19 @@ echo "## Security headers" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"
 echo "| Header | Status | Value |" >>"$RUN/report.md"
 echo "|---|---|---|" >>"$RUN/report.md"
-code=$(fetch "$URL" "$RUN/home.body")
+code=$(fetch "$URL" "$RUN/home")
 headers="$RUN/home.hdr"
 gethdr() { awk -v h="$1" 'BEGIN{IGNORECASE=1} $0 ~ "^"h":"{sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit}' "$headers"; }
 
 check_header() {
-    local name=$1 found=$2
+    local name=$1
     local val; val=$(gethdr "$name")
     if [ -n "$val" ]; then
         echo "| $name | ✅ present | \`$val\` |" >>"$RUN/report.md"
+        record hdr "$name" ok "$val"
     else
         echo "| $name | ❌ missing | — |" >>"$RUN/report.md"
+        record hdr "$name" warn "missing"
     fi
 }
 for h in "Strict-Transport-Security" "Content-Security-Policy" "X-Frame-Options" \
@@ -197,19 +318,63 @@ for h in "Strict-Transport-Security" "Content-Security-Policy" "X-Frame-Options"
     check_header "$h"
 done
 echo "" >>"$RUN/report.md"
+
+# ---------- Caching headers ----------
+echo "### Caching headers" >>"$RUN/report.md"
+echo "" >>"$RUN/report.md"
+CC=$(gethdr "Cache-Control"); PRG=$(gethdr "Pragma"); EXP=$(gethdr "Expires")
+echo "| Header | Status | Value |" >>"$RUN/report.md"
+echo "|---|---|---|" >>"$RUN/report.md"
+for hv in "Cache-Control:$CC" "Pragma:$PRG" "Expires:$EXP"; do
+    hn=${hv%%:*}; hval=${hv#*:}
+    if [ -n "$hval" ]; then
+        echo "| $hn | ✅ present | \`$hval\` |" >>"$RUN/report.md"
+    else
+        echo "| $hn | ❌ missing | — |" >>"$RUN/report.md"
+    fi
+done
+echo "" >>"$RUN/report.md"
+COOKIES_NOW=$(grep -i '^set-cookie:' "$headers" 2>/dev/null || true)
+if [ -n "$COOKIES_NOW" ]; then
+    if [ -z "$CC" ]; then
+        warn "response sets cookies but sends no Cache-Control — sensitive pages may be cached"
+        echo "- ⚠️ **no Cache-Control while cookies are set** — sensitive responses may be stored in browser/CDN caches; send \`Cache-Control: no-store\` for sensitive pages" >>"$RUN/report.md"
+        record cache "Cache-Control" fail "absent, cookies set"
+    elif printf '%s' "$CC" | grep -qiE 'no-store|private'; then
+        echo "- ✅ \`Cache-Control\` includes no-store/private" >>"$RUN/report.md"
+        record cache "Cache-Control" ok "$CC"
+    else
+        warn "Cache-Control does not restrict sensitive data: $CC"
+        echo "- 🟠 \`Cache-Control: $CC\` — consider \`no-store\`/\`private\` for pages that set cookies" >>"$RUN/report.md"
+        record cache "Cache-Control" warn "$CC"
+    fi
+else
+    [ -z "$CC" ] && record cache "Cache-Control" info "absent, no cookies set" \
+                 || record cache "Cache-Control" ok "$CC"
+fi
+[ -z "$PRG" ] && record cache "Pragma" info "absent" || record cache "Pragma" info "$PRG"
+[ -z "$EXP" ] && record cache "Expires" info "absent" || record cache "Expires" info "$EXP"
+echo "" >>"$RUN/report.md"
 # cookie flags
 COOKIES=$(grep -i '^set-cookie:' "$headers" 2>/dev/null || true)
 if [ -n "$COOKIES" ]; then
     echo "### Cookies" >>"$RUN/report.md"
     echo "" >>"$RUN/report.md"
-    echo "$COOKIES" | while IFS= read -r c; do
+    while IFS= read -r c; do
+        [ -n "$c" ] || continue
         flags=""
         case "$c" in *[Ss]ecure*) flags="$flags Secure" ;; esac
         case "$c" in *[Hh]ttp[Oo]nly*) flags="$flags HttpOnly" ;; esac
         case "$c" in *[Ss]ame[Ss]ite*) flags="$flags SameSite" ;; esac
-        [ -z "$flags" ] && flags=" ⚠️ no Secure/HttpOnly/SameSite"
+        cname=$(printf '%s' "$c" | sed -E 's/^[Ss]et-[Cc]ookie:[[:space:]]*//; s/=.*$//')
+        if [ -z "$flags" ]; then
+            flags=" ⚠️ no Secure/HttpOnly/SameSite"
+            record cookie "$cname" warn "missing Secure/HttpOnly/SameSite"
+        else
+            record cookie "$cname" ok "$flags"
+        fi
         echo "- \`$c\` →$flags" >>"$RUN/report.md"
-    done
+    done <<<"$COOKIES"
     echo "" >>"$RUN/report.md"
 fi
 # info disclosure
@@ -218,7 +383,11 @@ echo "### Information disclosure" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"
 echo "- Server: \`${SERVER:-<none>}\`" >>"$RUN/report.md"
 echo "- X-Powered-By: \`${POWERED:-<none>}\`" >>"$RUN/report.md"
-[ -n "$POWERED" ] && echo "- ⚠️ \`X-Powered-By\` exposes backend version — disable \`expose_php\`" >>"$RUN/report.md"
+[ -n "$SERVER" ] && record infodisc "Server" info "Server: $SERVER"
+[ -n "$POWERED" ] && {
+    echo "- ⚠️ \`X-Powered-By\` exposes backend version — disable \`expose_php\`" >>"$RUN/report.md"
+    record infodisc "X-Powered-By" warn "exposes backend: $POWERED"
+}
 echo "" >>"$RUN/report.md"
 
 # ---------- Sensitive paths ----------
@@ -228,14 +397,14 @@ echo "| Path | HTTP code | Note |" >>"$RUN/report.md"
 echo "|---|---|---|" >>"$RUN/report.md"
 PROBE_PATHS=".git/HEAD .git/config .env .env.local api/ vendor/ includes/ admin/ admin/login.php phpmyadmin/ server-status backup.zip web.config .htaccess robots.txt sitemap.xml"
 for p in $PROBE_PATHS; do
-    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' --max-redirs 0 "https://$AUTHORITY/$p" 2>/dev/null || echo 000)
+    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' --max-redirs 0 "$BASE/$p" 2>/dev/null || echo 000)
     note=""
     case "$code" in
-        200) note="⚠️ accessible" ;;
-        301|302|307|308) note="redirect" ;;
-        403) note="blocked (good)" ;;
-        404) note="not found (good)" ;;
-        *) note="" ;;
+        200) note="⚠️ accessible"; record path "$p" fail "accessible (HTTP 200)" ;;
+        301|302|307|308) note="redirect"; record path "$p" info "redirect ($code)" ;;
+        403) note="blocked (good)"; record path "$p" ok "blocked (403)" ;;
+        404) note="not found (good)"; record path "$p" ok "not found (404)" ;;
+        *) note=""; record path "$p" info "http $code" ;;
     esac
     echo "| \`/$p\` | $code | $note |" >>"$RUN/report.md"
 done
@@ -245,10 +414,15 @@ echo "" >>"$RUN/report.md"
 echo "## Discovery files" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"
 for f in robots.txt sitemap.xml; do
-    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' "https://$AUTHORITY/$f" 2>/dev/null || echo 000)
+    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' "$BASE/$f" 2>/dev/null || echo 000)
     echo "- \`/$f\`: HTTP $code" >>"$RUN/report.md"
+    record discovery "$f" info "http $code"
 done
 echo "" >>"$RUN/report.md"
+
+# ---------- remediation diff + machine-readable summary ----------
+[ -n "$DIFF" ] && diff_runs "$DIFF"
+flush_findings
 
 echo "## Summary" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"

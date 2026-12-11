@@ -2,6 +2,30 @@
 
 All notable changes to BBT OS are documented in this file.
 
+## 2.8.3
+
+### Added — bbt-audit: caching headers, machine-readable summary and remediation diffing
+- `scripts/bbt-audit.sh` now checks **caching headers** (Cache-Control, Pragma,
+  Expires) with cookie-interaction logic: caching of pages that set cookies is
+  flagged, while absent caching headers on a cookie-free response are reported
+  as informational only.
+- Every run writes a machine-readable **summary** next to the report:
+  `summary.tsv` (always) and `summary.json` (when `--json` is passed or
+  `python3`/`jq` is available), so results feed CI, dashboards and the diff.
+- New **`--diff PREV`** option compares a run against a previous one and reports
+  findings as *fixed / regressed / changed / new / removed*, written into the
+  report's "Changes vs previous audit" section for remediation tracking.
+- Fixes: the home-page fetch was writing headers to the wrong file, which
+  broke all header detection; sensitive-path and discovery probes now use the
+  target's own scheme/port (`$BASE`) instead of hard-coded `https://$AUTHORITY`;
+  scope entries of the form `host` or `host:port` (no path) normalise to `/`;
+  the cookie-flags loop was rewritten so `record` calls no longer run in a
+  lost subshell.
+- Tested against live targets on the Kali VM: a fully-secured server (all
+  security + caching headers present → `ok`) and a bare `python3 http.server`
+  (no headers → warnings), plus a `--diff` between the two runs showing the
+  header regressions.
+
 ## 2.8.2
 
 ### Added — passive web security audit tool
