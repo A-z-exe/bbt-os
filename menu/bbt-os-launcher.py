@@ -473,6 +473,10 @@ def build_actions() -> list[dict]:
     add("Web / Recon", "sqlmap", "Injection verification only - stop after confirm",
         "sqlmap -h 2>&1 | head -n 50", "sqlmap", icon="db",
         keywords="sqlmap sql injection")
+    add("Web / Recon", "Header Check",
+        "Check HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)",
+        tool="bbt-header-check", icon="shieldscan", dialog="headercheck",
+        keywords="header security csp hsts x-frame-options")
 
     # ----------------------------------------------------------- Wireless
     add("Wireless", "Wi-Fi capture + crack",
@@ -969,6 +973,8 @@ class BBTWindow(Gtk.Window):
         dialog = action.get("dialog")
         if dialog == "hunt":
             self.dialog_hunt()
+        elif dialog == "headercheck":
+            self.dialog_headercheck()
         elif dialog == "web":
             self.dialog_web()
         elif dialog == "wordpress":
@@ -1114,6 +1120,66 @@ class BBTWindow(Gtk.Window):
         if deep_flag:
             command += " --deep"
         launch_terminal("BBT auto hunt", command, self)
+
+    def dialog_headercheck(self) -> None:
+        if not which("bbt-header-check"):
+            show_error("bbt-header-check is not installed.\n\nRun: sudo bbt-os-refresh --no-upgrade", self)
+            return
+        dialog = Gtk.Dialog(title="HTTP Header Check", transient_for=self, modal=True)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Run check", Gtk.ResponseType.OK)
+        dialog.set_default_size(540, 280)
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(14)
+
+        target = Gtk.Entry()
+        target.set_placeholder_text("https://app.example.com")
+        scope = Gtk.Entry()
+        scope.set_text(str(SCOPE_FILE))
+        outdir = Gtk.Entry()
+        outdir.set_text(str(RECON_DIR / "header_check"))
+        auth = Gtk.CheckButton(label="I have written authorization for this target")
+
+        box.pack_start(caption("Target URL"), False, False, 0)
+        box.pack_start(target, False, False, 0)
+        box.pack_start(caption("Scope file"), False, False, 0)
+        box.pack_start(scope, False, False, 0)
+        box.pack_start(caption("Output directory"), False, False, 0)
+        box.pack_start(outdir, False, False, 0)
+        box.pack_start(auth, False, False, 0)
+
+        hint = Gtk.Label(
+            label="Checks: CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, X-XSS-Protection, Cache-Control, Pragma, Expires.\nRefuses targets outside the scope file.",
+            xalign=0,
+        )
+        hint.get_style_context().add_class("muted")
+        box.pack_start(hint, False, False, 0)
+        dialog.show_all()
+        response = dialog.run()
+        values = (
+            target.get_text().strip(),
+            scope.get_text().strip(),
+            outdir.get_text().strip(),
+            auth.get_active(),
+        )
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        url, scope_path, out_path, authorized = values
+        if not re.match(r"^https?://", url):
+            show_error("Enter a full http:// or https:// target URL.", self)
+            return
+        if not os.path.isfile(scope_path):
+            show_error(
+                f"Scope file not found:\n{scope_path}\n\nCreate it with Reporting > Edit scope file.",
+                self,
+            )
+            return
+        if not authorized:
+            show_error("Tick the authorization checkbox first.", self)
+            return
+        command = f"bbt-header-check --target {shlex.quote(url)} --scope {shlex.quote(scope_path)} --out {shlex.quote(out_path)} --authorized"
+        launch_terminal("Header Check", command, self)
 
     def dialog_web(self) -> None:
         if not which("bbt-workflow"):
