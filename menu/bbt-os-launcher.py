@@ -1136,9 +1136,7 @@ class BBTWindow(Gtk.Window):
 
     def dialog_exploit(self) -> None:
         if not shutil.which("bbt-exploit"):
-            show_error("bbt-exploit is not installed.
-
-Run: sudo bbt-os-refresh --no-upgrade", self)
+            show_error("bbt-exploit is not installed.\n\nRun: sudo bbt-os-refresh --no-upgrade", self)
             return
         dialog = Gtk.Dialog(title="Exploit phase", transient_for=self, modal=True)
         dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Run exploit", Gtk.ResponseType.OK)
@@ -1180,8 +1178,7 @@ Run: sudo bbt-os-refresh --no-upgrade", self)
             show_error("Enter a domain or URL such as example.com.", self)
             return
         if not os.path.isfile(scope_path):
-            show_error(f"Scope file not found:
-{scope_path}", self)
+            show_error(f"Scope file not found:\n{scope_path}", self)
             return
         if not authorized:
             show_error("Tick the authorization checkbox first.", self)
