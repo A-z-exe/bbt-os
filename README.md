@@ -51,6 +51,9 @@ Additional desktop work:
 - Sleep, suspend, hibernate, screen blanking and lock disabled for long scans.
 - VMware cursor fix (Adwaita cursor, `xsetroot` at login and `SWcursor` Xorg
   fallback for guests where `vmwgfx` loses the hardware cursor plane).
+- Desktop performance on VMs / software rendering: XFCE's compositor is
+  disabled when llvmpipe or `vmwgfx` is detected, and duplicate legacy
+  launcher/no-blank autostart entries from older installs are cleaned up.
 - Double-click installation for `.deb`, `.rpm`, `.AppImage`, `.run`, `.sh` and
   executable files, entirely through GUI dialogs (no terminal window), with an
   explicit confirmation before anything is installed or run.

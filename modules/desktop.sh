@@ -138,6 +138,16 @@ X-GNOME-Autostart-enabled=true
 EOF
     chmod 644 /etc/xdg/autostart/bbt-os-launcher.desktop
 
+    # Older installs left a per-user launcher and legacy no-blank entries
+    # behind; they made XFCE start the GTK launcher twice at login.
+    rm -f /etc/xdg/autostart/bbt-no-blank.desktop
+    if [ -n "${TARGET_HOME:-}" ]; then
+        rm -f "$TARGET_HOME/.config/autostart/bbt-os-launcher.desktop"
+        if grep -qs 'xset s off' "$TARGET_HOME/.config/autostart/disable-blank.desktop" 2>/dev/null; then
+            rm -f "$TARGET_HOME/.config/autostart/disable-blank.desktop"
+        fi
+    fi
+
     log "Disabling sleep and suspend (screen lock stays available)"
     systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
     mkdir -p /etc/systemd/logind.conf.d
@@ -178,6 +188,17 @@ apply_xfce_session_settings() {
 
     xfset xsettings /Gtk/CursorThemeName string Adwaita
     xfset xsettings /Gtk/CursorThemeSize int 24
+
+    # The XFCE compositor falls back to software rendering on VMware guests
+    # without 3D acceleration, which keeps Xorg busy and makes the desktop
+    # sluggish. Disable it when the display is software-rendered or a VMware VM.
+    if [ -e /sys/module/vmwgfx ] \
+        || grep -qiE 'vmware' /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null \
+        || with_user_session glxinfo -B 2>/dev/null | grep -qiE 'llvmpipe|softpipe|swrast|zink'; then
+        xfset xfwm4 /general/use_compositing bool false
+        log "Software-rendered/VM display detected: XFCE compositing disabled"
+    fi
+
     xfset xfce4-power-manager /xfce4-power-manager/dpms-enabled bool false
     xfset xfce4-power-manager /xfce4-power-manager/dpms-on-ac-sleep int 0
     xfset xfce4-power-manager /xfce4-power-manager/dpms-on-ac-off int 0
