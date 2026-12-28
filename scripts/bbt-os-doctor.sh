@@ -298,6 +298,37 @@ for entry in "${TOOLS[@]}"; do
 done
 
 # ---------------------------------------------------------------------------
+section "PERFORMANCE"
+# ---------------------------------------------------------------------------
+if [ -x /usr/local/bin/bbt-os-tune ]; then
+    pass "bbt-os-tune" "installed"
+    TUNE_STATUS=$(/usr/local/bin/bbt-os-tune --status 2>/dev/null || true)
+    TUNE_PROFILE=$(printf '%s\n' "$TUNE_STATUS" | sed -n 's/^  profile: //p' | head -1)
+    [ -n "$TUNE_PROFILE" ] || TUNE_PROFILE=unknown
+    if [ -f /etc/sysctl.d/90-bbt-os-performance.conf ]; then
+        pass "performance profile" "$TUNE_PROFILE (sysctl applied)"
+    else
+        warn "performance profile" "not applied; run: sudo bbt-os-tune --apply"
+    fi
+    if [ -f /etc/systemd/system/bbt-os-tune.service ]; then
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            if systemctl is-enabled --quiet bbt-os-tune.service 2>/dev/null; then
+                pass "tune boot service" "enabled"
+            else
+                warn "tune boot service" "disabled; run: sudo systemctl enable bbt-os-tune.service"
+            fi
+        else
+            pass "tune boot service" "installed"
+        fi
+    else
+        warn "tune boot service" "missing; run: sudo bbt-os-tune --apply"
+    fi
+    pass "swappiness" "$(cat /proc/sys/vm/swappiness 2>/dev/null || echo n/a)"
+else
+    warn "bbt-os-tune" "not installed; run: sudo bbt-os-refresh --no-upgrade"
+fi
+
+# ---------------------------------------------------------------------------
 section "DATA AND INTEGRATION"
 # ---------------------------------------------------------------------------
 if [ -f /usr/share/wordlists/rockyou.txt ]; then
@@ -406,6 +437,13 @@ if [ "$FIX" = 1 ]; then
     done
     systemctl enable --now pcscd.socket >/dev/null 2>&1 || true
     systemctl enable --now docker >/dev/null 2>&1 || true
+    if [ -x /usr/local/bin/bbt-os-tune ]; then
+        if /usr/local/bin/bbt-os-tune --apply --quiet; then
+            pass "performance tuning" "applied with bbt-os-tune"
+        else
+            warn "performance tuning" "bbt-os-tune reported errors"
+        fi
+    fi
     if [ -x /usr/local/bin/bbt-os-doctor ]; then
         [ "$JSON" = 1 ] || printf '  rerun %s for the updated report\n' "$(cyan bbt-os-doctor)"
     fi
