@@ -38,6 +38,7 @@ Kali tooling, repositories and updates keep working normally.
 | **Toolkit** | [BBT Toolkit](https://github.com/A-z-exe/BugBountyToolkit) with scope-gated `-m auto` orchestration |
 | **Desktop** | searchable neon GTK launcher with a designed 43-icon set, live status footer, BBT wallpaper, menu entry, double-click installers |
 | **Health** | `bbt-os-doctor` audits kernel, services, adapters, toolchain, data and integrations, with `--fix` |
+| **Performance** | `bbt-os-tune` auto-detects the device (VM, low RAM, laptop, software rendering) and optimizes sysctl, CPU governor, disk I/O scheduler, THP and XFCE compositing; runs automatically on install/refresh |
 | **Access** | `bbt-access`: authenticated web terminal with a public https link (Serveo, localhost.run, Cloudflare), LAN mode, auto-expiry, plus `SmartCardRdp.exe` and `SmartCardRelay.exe` helpers for Windows 7/10/11 |
 
 Additional desktop work:
@@ -653,6 +654,32 @@ From a shell:
 bbt-os-install-file --dry-run ~/Downloads/example.deb
 bbt-os-install-file ~/Downloads/example.deb
 ```
+
+## Performance tuning
+
+`bbt-os-tune` runs automatically during install and refresh, and is also
+available from the launcher (**System > Auto performance tune**) or the shell:
+
+```bash
+bbt-os-tune --status        # show detected profile and current values
+sudo bbt-os-tune --apply    # system + desktop tuning now
+bbt-os-tune --user-only     # only XFCE session tuning (no root)
+sudo bbt-os-tune --revert   # remove tuning files / restore defaults
+```
+
+What it applies (idempotent, safe on any Kali machine):
+
+- **Memory / network sysctl** in `/etc/sysctl.d/90-bbt-os-performance.conf`
+  (swappiness, vfs_cache_pressure, dirty ratios, autogroup, somaxconn, TCP
+  fast-open, and BBR when the kernel supports it).
+- **CPU governor** set to `performance` when available.
+- **Disk I/O scheduler** via `/etc/udev/rules.d/60-bbt-os-iosched.rules`
+  (`none` for SSDs/VM disks, `mq-deadline` for rotational disks).
+- **Transparent huge pages** set to `madvise`.
+- **XFCE session**: disables the compositor on VMware, software rendering
+  (llvmpipe/zink) or low-memory machines to cut Xorg CPU usage.
+- Persistent boot service `bbt-os-tune.service` and login autostart
+  `bbt-os-tune.desktop`, so the settings survive reboots on any device.
 
 ## Refresh
 

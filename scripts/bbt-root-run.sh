@@ -19,7 +19,7 @@ tool=$1
 shift
 
 case "$tool" in
-    bbt-wifi|bbt-ktune|bbt-os-doctor|bbt-smartcard-remote)
+    bbt-wifi|bbt-ktune|bbt-os-doctor|bbt-smartcard-remote|bbt-os-tune)
         target="$TOOLS_ROOT/$tool.sh" ;;
     bbt-os-refresh)
         target="$BIN_DIR/bbt-os-refresh" ;;

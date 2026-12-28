@@ -26,6 +26,7 @@ DO_KERNEL=1
 DO_WIFI=1
 DO_WORKFLOWS=1
 DO_AUDIT=1
+DO_PERF=1
 DO_HEADLESS=0
 
 while [ $# -gt 0 ]; do
@@ -37,7 +38,8 @@ while [ $# -gt 0 ]; do
             # real init system, display or kernel.
             DO_HEADLESS=1
             DO_UPGRADE=0; DO_DESKTOP=0; DO_BRANDING=0; DO_BOOT=0; DO_LOCK=0
-            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0 ;;
+            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0
+            DO_PERF=0 ;;
         --no-upgrade)  DO_UPGRADE=0 ;;
         --no-web)      DO_WEB=0 ;;
         --no-android)  DO_ANDROID=0 ;;
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
         --no-wifi)     DO_WIFI=0 ;;
         --no-workflows) DO_WORKFLOWS=0 ;;
         --no-audit)    DO_AUDIT=0 ;;
+        --no-perf)     DO_PERF=0 ;;
         --web-only)    DO_ANDROID=0; DO_WINDOWS=0; DO_MOBSF=0 ;;
         --target-user) shift; BBT_TARGET_USER="${1:-}" ;;
         --target-user=*) BBT_TARGET_USER="${1#*=}" ;;
@@ -78,6 +81,7 @@ Usage: sudo bash install.sh [options]
   --no-wifi          skip wireless tools and the bbt-wifi engine
   --no-workflows     skip the matched workflow engine
   --no-audit         skip installing the health doctor
+  --no-perf          skip automatic system performance tuning (bbt-os-tune)
   --web-only         web tooling only (no Android, Windows or MobSF)
   --target-user USER install user-level pieces for USER (default: SUDO_USER)
   -h, --help         show this help
@@ -125,6 +129,14 @@ log "Install user: $TARGET_USER ($TARGET_HOME)"
 step "Package lists"
 if ! apt-get update "${APT_OPTS[@]}"; then
     warn "apt update failed (network or VPN?). Continuing with existing lists."
+fi
+
+# Tune the machine before installing/upgrading packages so the whole install
+# benefits from the faster I/O, CPU and memory profile.
+if [ "$DO_PERF" = 1 ]; then
+    # shellcheck source=modules/performance.sh
+    source "$HERE/modules/performance.sh"
+    install_performance
 fi
 
 if [ "$DO_UPGRADE" = 1 ]; then
@@ -263,7 +275,7 @@ done
 [ -x /usr/local/bin/bbt-os-launcher ] \
     && printf '  OK      %s\n' "/usr/local/bin/bbt-os-launcher" \
     || printf '  MISSING %s\n' "/usr/local/bin/bbt-os-launcher"
-for t in bbt-wifi bbt-workflow bbt-surface bbt-bounty bbt-ktune bbt-access bbt-audit bbt-os-doctor; do
+for t in bbt-wifi bbt-workflow bbt-surface bbt-bounty bbt-ktune bbt-access bbt-audit bbt-os-doctor bbt-os-tune; do
     if [ -x "/usr/local/bin/$t" ]; then
         printf '  OK      %s\n' "/usr/local/bin/$t"
     else

@@ -22,6 +22,7 @@ DO_KERNEL=1
 DO_WIFI=1
 DO_WORKFLOWS=1
 DO_AUDIT=1
+DO_PERF=1
 DO_HEADLESS=0
 
 while [ $# -gt 0 ]; do
@@ -29,7 +30,8 @@ while [ $# -gt 0 ]; do
         --headless)
             DO_HEADLESS=1
             DO_UPGRADE=0; DO_DESKTOP=0; DO_BOOT=0; DO_LOCK=0
-            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0 ;;
+            DO_KERNEL=0; DO_SMARTCARD=0; DO_WIFI=0; DO_MOBSF=0; DO_WINDOWS=0
+            DO_PERF=0 ;;
         --no-upgrade) DO_UPGRADE=0 ;;
         --no-web)     DO_WEB=0 ;;
         --no-android) DO_ANDROID=0 ;;
@@ -44,6 +46,7 @@ while [ $# -gt 0 ]; do
         --no-wifi)    DO_WIFI=0 ;;
         --no-workflows) DO_WORKFLOWS=0 ;;
         --no-audit)   DO_AUDIT=0 ;;
+        --no-perf)    DO_PERF=0 ;;
         --target-user) shift; BBT_TARGET_USER="${1:-}" ;;
         --target-user=*) BBT_TARGET_USER="${1#*=}" ;;
         --help|-h)
@@ -67,6 +70,7 @@ Usage: sudo bbt-os-refresh [options]
   --no-wifi      skip wireless packages and the bbt-wifi engine
   --no-workflows skip the matched workflow engine
   --no-audit     skip the health doctor
+  --no-perf      skip automatic system performance tuning (bbt-os-tune)
   --target-user USER  refresh user-level pieces for USER
   -h, --help     show this help
 EOF
@@ -157,6 +161,11 @@ if [ "$DO_DESKTOP" = 1 ]; then
     # shellcheck source=modules/desktop.sh
     source "$HERE/modules/desktop.sh"
     install_desktop
+fi
+if [ "$DO_PERF" = 1 ]; then
+    # shellcheck source=modules/performance.sh
+    source "$HERE/modules/performance.sh"
+    install_performance
 fi
 # Needs the root-owned /opt/bbt-os copy that install_desktop refreshes.
 # shellcheck source=modules/root.sh

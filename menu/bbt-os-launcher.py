@@ -643,6 +643,9 @@ def build_actions() -> list[dict]:
     add("System", "Apply scan tuning", "Raise limits for high-concurrency scans",
         root_command("bbt-ktune", "--apply"), "bbt-ktune", icon="gear",
         keywords="apply kernel tuning sudo sysctl concurrency")
+    add("System", "Auto performance tune", "Optimize CPU, disk I/O, memory and desktop for this device",
+        root_command("bbt-os-tune", "--apply"), "bbt-os-tune", icon="cpu",
+        keywords="performance speed optimize tune slow lag system")
     # ----------------------------------------------------------- Reporting
     add("Reporting", "BBT help", "Show every BBT mode and option",
         f"{bbt_cmd} --help 2>&1 | head -n 80", icon="terminal",
