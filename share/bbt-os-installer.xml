@@ -10,6 +10,13 @@
   </mime-type>
   <mime-type type="application/x-bbt-os-run">
     <comment>BBT OS run installer</comment>
-    <glob pattern="*.run" weight="70"/>
+    <glob pattern="*.run" weight="80"/>
+  </mime-type>
+  <mime-type type="application/x-rpm">
+    <comment>RPM package</comment>
+    <magic priority="50">
+      <match type="string" value="\xed\xab\xee\xdb" offset="0"/>
+    </magic>
+    <glob pattern="*.rpm" weight="80"/>
   </mime-type>
 </mime-info>

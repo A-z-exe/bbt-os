@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # BBT OS double-click installer.
 #
-# Handles .deb, .AppImage, .run and .sh files opened from the file manager.
-# Every action needs an explicit confirmation; .deb installation runs through
-# apt in a terminal so the sudo password prompt and package output stay visible.
+# Handles .deb, .rpm, .AppImage, .run, .sh and generic executable installers
+# opened from the file manager. Everything is GUI-driven (zenity + polkit) so
+# no terminal window is needed; a text fallback is used when no display exists.
 #
 # Usage: bbt-os-install-file [--dry-run] <file>
 set -uo pipefail
@@ -17,7 +17,7 @@ for arg in "$@"; do
         --dry-run) DRY_RUN=1 ;;
         --help|-h)
             printf 'Usage: bbt-os-install-file [--dry-run] <file>\n'
-            printf 'Supported: .deb  .AppImage  .run  .sh\n'
+            printf 'Supported: .deb  .rpm  .AppImage  .run  .sh  executable\n'
             exit 0
             ;;
         *) FILE="$arg" ;;
@@ -54,7 +54,7 @@ notify() {
 
 fail() {
     if [ "$gui" = 1 ]; then
-        zenity --error --title="$SELF" --width=480 --text="$(markup "$1")" 2>/dev/null || true
+        zenity --error --title="$SELF" --width=520 --text="$(markup "$1")" 2>/dev/null || true
     else
         printf 'ERROR: %s\n' "$1" >&2
     fi
@@ -73,7 +73,42 @@ ask() {
     fi
 }
 
-# Run a command in a visible terminal and keep the window open with the result.
+# Run a privileged command with polkit (graphical password prompt) and show a
+# zenity pulse dialog while it works. Output is captured and shown on failure.
+run_elevated() {
+    local title="$1"; shift
+    local log rcfile pid rc tailout
+    if [ "$gui" != 1 ]; then
+        "$@"
+        return $?
+    fi
+    if ! command -v pkexec >/dev/null 2>&1; then
+        fail "Cannot request administrator rights: pkexec (policykit-1) is not installed."
+    fi
+    log=$(mktemp "${TMPDIR:-/tmp}/bbt-os-install-XXXXXX.log") || {
+        fail "Cannot create a temporary log file."
+    }
+    rcfile="${log%.log}.rc"
+    ( "$@" >"$log" 2>&1; echo $? >"$rcfile" ) &
+    pid=$!
+    ( while kill -0 "$pid" 2>/dev/null; do printf '# %s\n' "$title"; sleep 0.4; done ) \
+        | zenity --progress --pulsate --auto-close --no-cancel --width=420 \
+                 --title="$SELF" --text="$title" >/dev/null 2>&1 || true
+    wait "$pid" 2>/dev/null || true
+    rc=$(cat "$rcfile" 2>/dev/null || echo 1)
+    if [ "$rc" -ne 0 ]; then
+        tailout=$(tail -n 25 "$log" 2>/dev/null || true)
+        [ -n "$tailout" ] || tailout="No output was captured."
+        zenity --error --title="$SELF" --width=600 \
+            --text="$(markup "$title failed (exit $rc).
+
+$tailout")" 2>/dev/null || true
+    fi
+    rm -f -- "$log" "$rcfile"
+    return "$rc"
+}
+
+# Fallback for graphical sessions without zenity: run in an existing terminal.
 run_in_terminal() {
     local title="$1" command="$2" runner
     runner=$(mktemp "${TMPDIR:-/tmp}/bbt-os-run-XXXXXX.sh") || fail "cannot create a temporary runner"
@@ -108,6 +143,7 @@ run_in_terminal() {
 lower="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
 case "$lower" in
     *.deb) kind=deb ;;
+    *.rpm) kind=rpm ;;
     *.appimage) kind=appimage ;;
     *.run) kind=run ;;
     *.sh) kind=sh ;;
@@ -115,7 +151,10 @@ case "$lower" in
         mime="$(file -b --mime-type -- "$FILE" 2>/dev/null || true)"
         case "$mime" in
             application/x-executable|application/x-pie-executable) kind=run ;;
-            *) fail "Unknown installer type: $name\nSupported: .deb, .AppImage, .run, .sh" ;;
+            application/x-shellscript) kind=sh ;;
+            application/vnd.debian.binary-package) kind=deb ;;
+            application/x-appimage) kind=appimage ;;
+            *) fail "Unknown installer type: $name\nSupported: .deb, .rpm, .AppImage, .run, .sh and executables" ;;
         esac
         ;;
 esac
@@ -123,12 +162,20 @@ esac
 if [ "$DRY_RUN" = 1 ]; then
     printf 'file: %s\ntype: %s\n' "$FILE" "$kind"
     case "$kind" in
-        deb) printf 'command: sudo apt-get install -y -- %q\n' "$FILE" ;;
+        deb) printf 'command: pkexec apt-get install -y -- %q\n' "$FILE" ;;
+        rpm) printf 'command: pkexec alien -i -- %q\n' "$FILE" ;;
         appimage) printf 'action: copy to ~/Applications, create wrapper and menu entry\n' ;;
-        run) printf 'command: %q (in a terminal)\n' "$FILE" ;;
-        sh) printf 'command: bash %q (in a terminal)\n' "$FILE" ;;
+        run) printf 'command: pkexec %q (GUI, no terminal)\n' "$FILE" ;;
+        sh) printf 'command: pkexec bash %q (GUI, no terminal)\n' "$FILE" ;;
     esac
     exit 0
+fi
+
+# GUI without zenity but with a display: keep the old terminal flow working.
+if [ "$gui" != 1 ] && [ -n "${DISPLAY:-}" ] && [ -z "${BBT_OS_NO_GUI:-}" ]; then
+    use_terminal=1
+else
+    use_terminal=0
 fi
 
 case "$kind" in
@@ -139,9 +186,42 @@ case "$kind" in
 
 $name
 
-The administrator password will be requested in a terminal." || exit 0
-        deb_cmd="$(printf 'sudo apt-get install -y -- %q' "$FILE")"
-        run_in_terminal "BBT OS installer: $name" "$deb_cmd"
+The administrator password will be requested." || exit 0
+        if [ "$use_terminal" = 1 ]; then
+            deb_cmd="$(printf 'sudo apt-get install -y -- %q' "$FILE")"
+            run_in_terminal "BBT OS installer: $name" "$deb_cmd"
+        elif [ "$gui" = 1 ]; then
+            run_elevated "Installing $name" \
+                pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -- "$FILE" \
+                || exit 1
+            notify "Installed $name"
+        else
+            sudo apt-get install -y -- "$FILE" || exit 1
+            notify "Installed $name"
+        fi
+        ;;
+
+    rpm)
+        ask "Install this RPM package?
+
+$name
+
+On Kali this is converted with alien; the administrator password will be requested." || exit 0
+        if ! command -v alien >/dev/null 2>&1; then
+            fail "RPM support requires alien. Install it first with: sudo apt install alien"
+        fi
+        if [ "$use_terminal" = 1 ]; then
+            rpm_cmd="$(printf 'sudo alien -i -- %q' "$FILE")"
+            run_in_terminal "BBT OS installer: $name" "$rpm_cmd"
+        elif [ "$gui" = 1 ]; then
+            run_elevated "Installing $name" \
+                pkexec env DEBIAN_FRONTEND=noninteractive alien -i -- "$FILE" \
+                || exit 1
+            notify "Installed $name"
+        else
+            sudo alien -i -- "$FILE" || exit 1
+            notify "Installed $name"
+        fi
         ;;
 
     appimage)
@@ -194,17 +274,91 @@ The wrapper uses extract-and-run, so it works without libfuse2."
         ;;
 
     run|sh)
-        ask "Run this installer script?
+        # Shell/self-extracting installers need root for system installs, but
+        # some only install into the user's home. Let the user pick in the GUI.
+        as_admin=1
+        if [ "$gui" = 1 ]; then
+            choice=$(zenity --list --radiolist --title="$SELF" --width=540 --height=270 \
+                --text="How should \"$name\" be run?
+
+Choose Administrator for normal system installers (asks for password)." \
+                --hide-header --print-column=2 --column="" --column="Mode" --column="Description" \
+                TRUE "Administrator" "System-wide install (recommended)" \
+                FALSE "Current user" "Install only for $USER, no password" 2>/dev/null) || exit 0
+            case "$choice" in
+                "Current user") as_admin=0 ;;
+                "Administrator") as_admin=1 ;;
+                *) exit 0 ;;
+            esac
+        else
+            ask "Run this installer script as administrator (root)?
 
 $name
 
-Only continue if you trust this file. It runs as your user in a terminal; if it needs root, it will ask for the password itself." || exit 0
-        if [ "$kind" = sh ]; then
-            script_cmd="bash $(printf '%q' "$FILE")"
-        else
-            chmod +x -- "$FILE" 2>/dev/null || true
-            script_cmd="$(printf '%q' "$FILE")"
+Only continue if you trust this file." || as_admin=0
         fi
-        run_in_terminal "BBT OS installer: $name" "$script_cmd"
+
+        if [ "$as_admin" = 1 ]; then
+            ask "Run this installer as administrator?
+
+$name
+
+The administrator password will be requested." || exit 0
+            if [ "$kind" = sh ]; then
+                if [ "$use_terminal" = 1 ]; then
+                    run_in_terminal "BBT OS installer: $name" "sudo bash $(printf '%q' "$FILE")"
+                elif [ "$gui" = 1 ]; then
+                    run_elevated "Running $name" pkexec bash "$FILE" || exit 1
+                    notify "Finished running $name"
+                else
+                    sudo bash "$FILE" || exit 1
+                    notify "Finished running $name"
+                fi
+            else
+                chmod +x -- "$FILE" 2>/dev/null || true
+                if [ "$use_terminal" = 1 ]; then
+                    run_in_terminal "BBT OS installer: $name" "sudo $(printf '%q' "$FILE")"
+                elif [ "$gui" = 1 ]; then
+                    run_elevated "Running $name" pkexec "$FILE" || exit 1
+                    notify "Finished running $name"
+                else
+                    sudo "$FILE" || exit 1
+                    notify "Finished running $name"
+                fi
+            fi
+        else
+            if [ "$kind" = sh ]; then
+                if [ "$use_terminal" = 1 ]; then
+                    run_in_terminal "BBT OS installer: $name" "bash $(printf '%q' "$FILE")"
+                elif [ "$gui" = 1 ]; then
+                    ask "Run this installer as your user?
+
+$name
+
+Only continue if you trust this file." || exit 0
+                    run_elevated "Running $name" bash "$FILE" || exit 1
+                    notify "Finished running $name"
+                else
+                    bash "$FILE" || exit 1
+                    notify "Finished running $name"
+                fi
+            else
+                chmod +x -- "$FILE" 2>/dev/null || true
+                if [ "$use_terminal" = 1 ]; then
+                    run_in_terminal "BBT OS installer: $name" "$(printf '%q' "$FILE")"
+                elif [ "$gui" = 1 ]; then
+                    ask "Run this installer as your user?
+
+$name
+
+Only continue if you trust this file." || exit 0
+                    run_elevated "Running $name" "$FILE" || exit 1
+                    notify "Finished running $name"
+                else
+                    "$FILE" || exit 1
+                    notify "Finished running $name"
+                fi
+            fi
+        fi
         ;;
 esac

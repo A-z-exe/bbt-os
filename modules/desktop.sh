@@ -89,8 +89,9 @@ EOF
     update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
     gtk-update-icon-cache -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
     for mime in application/vnd.debian.binary-package application/x-deb \
-                application/x-appimage application/x-bbt-os-run \
-                application/x-shellscript; do
+                application/x-appimage application/x-bbt-os-run application/x-azk-run \
+                application/x-shellscript text/x-shellscript application/x-executable \
+                application/x-pie-executable application/x-rpm; do
         run_as_user xdg-mime default bbt-os-installer.desktop "$mime" >/dev/null 2>&1 || true
     done
 

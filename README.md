@@ -51,8 +51,9 @@ Additional desktop work:
 - Sleep, suspend, hibernate, screen blanking and lock disabled for long scans.
 - VMware cursor fix (Adwaita cursor, `xsetroot` at login and `SWcursor` Xorg
   fallback for guests where `vmwgfx` loses the hardware cursor plane).
-- Double-click installation for `.deb`, `.AppImage`, `.run` and `.sh` files,
-  with an explicit confirmation dialog before anything is installed or run.
+- Double-click installation for `.deb`, `.rpm`, `.AppImage`, `.run`, `.sh` and
+  executable files, entirely through GUI dialogs (no terminal window), with an
+  explicit confirmation before anything is installed or run.
 
 ## Bug disclosure & report resources
 
@@ -627,14 +628,21 @@ verification-only. The `bbt` wrapper is also added to `~/.local/bin`.
 
 ## Double-click installers
 
-`.deb`, `.AppImage`, `.run` and `.sh` files open with the BBT OS installer:
+`.deb`, `.rpm`, `.AppImage`, `.run`, `.sh` and generic executable files open
+with the BBT OS installer. Everything uses zenity dialogs and a graphical
+polkit password prompt, so no terminal window is needed:
 
 | File | What happens |
 | --- | --- |
-| `.deb` | Confirmation dialog, then `apt install` in a terminal with the password prompt. |
+| `.deb` | Confirmation dialog, then `apt-get install` via polkit (`pkexec`) with a progress dialog and result/error message. |
+| `.rpm` | Same flow using `alien -i` (requires the `alien` package). |
 | `.AppImage` | Copied to `~/Applications`, an extract-and-run wrapper is created and a menu entry is added (no libfuse2 required). |
-| `.run` | Confirmation, then it runs in a terminal as your user. |
+| `.run` | Choose Administrator (system-wide, via polkit) or Current user, then it runs with a progress dialog. |
 | `.sh` | Same as `.run`, executed with `bash`. |
+| other executable | Detected by MIME type and handled like `.run`. |
+
+If zenity is unavailable in a graphical session, the installer falls back to a
+terminal window; without a display it runs directly in the current shell.
 
 From a shell:
 
