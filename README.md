@@ -32,7 +32,7 @@ Kali tooling, repositories and updates keep working normally.
 | **Android** | adb, fastboot, apktool, jadx + JADX GUI, apksigner, dex2jar, jd-gui, scrcpy, frida-tools, objection, MobSF (Docker), `bbt-android-recovery` for device state, data copy and owned-device lock removal |
 | **Windows / AD** | Impacket, NetExec, Evil-WinRM, Responder, Enum4linux-ng, BloodHound.py |
 | **Smart card / NFC** | PC/SC readers (`pcsc_scan`, OpenSC), ATR and PKCS#15/PIV certificates, NFC tag scan, NDEF read/write and MIFARE dump (authorized cards only) |
-| **Workflows** | `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-audit`: passive web security audit (TLS, headers, cookies, redirects, sensitive paths); `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
+| **Workflows** | `bbt-auto`: autonomous chain that detects the target kind (web, internal network/AD, IoT/smart home, local system, APK) and runs recon → vulnerability scan → safe PoC verification → unified report; `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-audit`: passive web security audit (TLS, headers, cookies, redirects, sensitive paths); `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
 | **Bounty / income** | `bbt-bounty`: program workspaces, path-aware scope, report quality gate (PoC, evidence, impact, excluded classes), CVSS v3.1 scoring, submission ledger and per-program earnings |
 | **Kernel / drivers** | headers, DKMS build tools, Wi-Fi/NFC firmware, `cfg80211`/`mac80211`/`nfc` modules, regdb, `rfkill`, open-vm-tools, `bbt-ktune` for reversible scan tuning |
 | **Toolkit** | [BBT Toolkit](https://github.com/A-z-exe/BugBountyToolkit) with scope-gated `-m auto` orchestration |
@@ -446,6 +446,49 @@ bbt-workflow ad --dc 10.0.0.10 --domain corp.local --scope ~/scope.txt --authori
 
 Add `--dry-run` to print the exact commands. Runs are written to
 `~/bbt/runs/<chain>-<target>-<time>/` with logs and `summary.md`.
+
+## Autonomous attack chain (`bbt-auto`)
+
+`bbt-auto` is the one-command "attack → verify → report" entry point. It
+detects what the target is (or accepts `--mode`) and runs the matching chain:
+
+| Target | Chain |
+| --- | --- |
+| website / domain / URL | subfinder → httpx → whatweb/sslscan → katana (deep) → nuclei/dalfox/nikto/ffuf/commix → `bbt-audit` + `bbt-surface` → BBT engine `-m auto` → `bbt-exploit` safe PoCs → report |
+| IP / internal CIDR / AD | nmap host discovery + service/version scan → web checks on discovered HTTP(S) ports → SMB/LDAP enumeration (`enum4linux-ng`) → IoT/OT probes → BBT engine → report |
+| smart home / IoT / ICS | nmap plus read-only probes: Home Assistant API, LuCI/OpenWrt, ONVIF, MQTT anonymous CONNECT, RTSP OPTIONS, Modbus/S7/TR-069/BACnet exposure |
+| local system | read-only host audit: listeners, sudo rights, SUID, file capabilities, docker/lxd/disk groups, UID 0 accounts, SSH config, cron permissions; concrete issues are marked **CONFIRMED** |
+| APK | `bbt-workflow android`: apktool + jadx, endpoints and hard-coded secret candidates |
+
+```bash
+# website (must be inside the scope file)
+bbt-auto --target https://app.example.com --scope ~/scope.txt --authorized
+
+# internal network or single host
+bbt-auto --target 192.168.1.0/24 --scope ~/scope.txt --authorized --deep
+
+# this machine (read-only self audit)
+bbt-auto --target local --authorized
+
+# APK
+bbt-auto --target ~/samples/app.apk --authorized
+
+# options: --mode web|network|iot|system|android, --quick, --deep,
+#          --rate N, --no-bbt, --dry-run, --out DIR
+```
+
+Every run writes `~/bbt/runs/auto-<class>-<target>-<time>/` (symlinked as
+`~/bbt/runs/latest`) with `findings.tsv`, raw tool output and:
+
+- `report/report.md` — engagement metadata, severity table, confirmed findings
+  with evidence, high-signal candidates, exploitation report, engine/audit
+  reports, raw attack surface and a reporting checklist.
+- `report/findings.json` — machine-readable findings.
+
+The launcher exposes it as **Web / Recon → BBT Auto Attack**. Only use it
+against systems you own or have explicit written permission to test; web,
+network and IoT targets must be listed in the scope file and every run requires
+the authorization checkbox / `--authorized`.
 
 ## Surface audit
 

@@ -70,8 +70,17 @@ else
     sort -u -o "$RECON/hosts.txt" "$RECON/hosts.txt"
 fi
 
-# 2) Probe live HTTP services.
-run httpx -l "$RECON/hosts.txt" -o "$RECON/alive.txt" -silent
+# 2) Probe live HTTP services. Kali's "httpx" is the Python CLI, the
+# ProjectDiscovery probe is installed as "httpx-toolkit".
+HX=""
+if command -v httpx-toolkit >/dev/null 2>&1; then
+    HX=httpx-toolkit
+elif command -v httpx >/dev/null 2>&1 && httpx -h 2>&1 | grep -q -- '--list'; then
+    HX=httpx
+fi
+if [ -n "$HX" ]; then
+    run "$HX" -l "$RECON/hosts.txt" -o "$RECON/alive.txt" -silent
+fi
 [ -s "$RECON/alive.txt" ] || cp "$RECON/hosts.txt" "$RECON/alive.txt"
 log "Live hosts: $(wc -l <"$RECON/alive.txt")"
 

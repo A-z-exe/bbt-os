@@ -148,8 +148,14 @@ workflow_web() {
         info "in-scope hosts: $(wc -l <"$subs")"
     fi
 
-    if have httpx; then
-        run "httpx probing" httpx -l "$subs" -silent -title -tech-detect -status-code \
+    local hx=""
+    if have httpx-toolkit; then
+        hx=httpx-toolkit
+    elif have httpx && httpx -h 2>&1 | grep -q -- '--list'; then
+        hx=httpx
+    fi
+    if [ -n "$hx" ]; then
+        run "httpx probing" "$hx" -l "$subs" -silent -title -tech-detect -status-code \
             -web-server -o "$live"
         awk '{print $1}' "$live" 2>/dev/null | grep -E '^https?://' | sort -u >"$RUN/live-urls.txt"
     else

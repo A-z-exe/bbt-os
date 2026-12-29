@@ -434,6 +434,10 @@ def build_actions() -> list[dict]:
         )
 
     # ---------------------------------------------------------------- Web
+    add("Web / Recon", "BBT Auto Attack",
+        "Autonomous chain: detects target kind, attacks, verifies and reports",
+        tool="bbt-auto", icon="crosshair", dialog="auto",
+        keywords="auto attack exploit report web network iot smart home system apk autonomous")
     add("Web / Recon", "BBT Auto Hunt",
         "Scope-gated -m auto run for one target",
         tool="bbt", icon="crosshair", dialog="hunt",
@@ -987,7 +991,9 @@ class BBTWindow(Gtk.Window):
     # -- dispatch
     def on_action(self, _button: Gtk.Button, action: dict) -> None:
         dialog = action.get("dialog")
-        if dialog == "hunt":
+        if dialog == "auto":
+            self.dialog_auto()
+        elif dialog == "hunt":
             self.dialog_hunt()
         elif dialog == "exploit":
             self.dialog_exploit()
@@ -1195,6 +1201,88 @@ class BBTWindow(Gtk.Window):
         else:
             argv += ["--target", value]
         launch_terminal("BBT exploit phase", shlex.join(argv), self)
+
+    def dialog_auto(self) -> None:
+        if not which("bbt-auto"):
+            show_error("bbt-auto is not installed.\n\nRun: sudo bbt-os-refresh --no-upgrade", self)
+            return
+        dialog = Gtk.Dialog(title="BBT Auto Attack", transient_for=self, modal=True)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Launch attack", Gtk.ResponseType.OK)
+        dialog.set_default_size(580, 360)
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(14)
+
+        target = Gtk.Entry()
+        target.set_placeholder_text("https://app.example.com | 192.168.1.0/24 | local | /path/app.apk")
+        scope = Gtk.Entry()
+        scope.set_text(str(SCOPE_FILE))
+        mode_combo = Gtk.ComboBoxText()
+        for mode in ("auto-detect", "web", "network", "iot", "system", "android"):
+            mode_combo.append_text(mode)
+        mode_combo.set_active(0)
+        deep = Gtk.CheckButton(label="Deep scan (crawl, ffuf, commix, full nuclei corpus)")
+        quick = Gtk.CheckButton(label="Quick scan (smaller template set, skip engine/fuzzing)")
+        auth = Gtk.CheckButton(label="I have written authorization for this target")
+
+        box.pack_start(caption("Target (URL, domain, IP, CIDR, 'local' or .apk path)"), False, False, 0)
+        box.pack_start(target, False, False, 0)
+        box.pack_start(caption("Target type"), False, False, 0)
+        box.pack_start(mode_combo, False, False, 0)
+        box.pack_start(caption("Scope file (required for web/network/iot)"), False, False, 0)
+        box.pack_start(scope, False, False, 0)
+        box.pack_start(deep, False, False, 0)
+        box.pack_start(quick, False, False, 0)
+        box.pack_start(auth, False, False, 0)
+
+        note = Gtk.Label(
+            label="Runs recon, vulnerability checks, safe PoC verification and writes "
+                  "~/bbt/runs/latest/report/report.md. Web/network/IoT targets must be in the scope file.",
+            xalign=0)
+        note.set_line_wrap(True)
+        note.get_style_context().add_class("muted")
+        box.pack_start(note, False, False, 0)
+        dialog.show_all()
+        response = dialog.run()
+        values = (
+            target.get_text().strip(),
+            mode_combo.get_active_text() or "auto-detect",
+            scope.get_text().strip(),
+            deep.get_active(),
+            quick.get_active(),
+            auth.get_active(),
+        )
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        value, mode, scope_path, deep_flag, quick_flag, authorized = values
+        if not value:
+            show_error("Enter a target first.", self)
+            return
+        if not authorized:
+            show_error("Tick the authorization checkbox first.", self)
+            return
+        mode_arg = "" if mode == "auto-detect" else mode
+        if mode_arg in ("", "web", "network", "iot"):
+            if not os.path.isfile(scope_path):
+                show_error(
+                    f"Scope file not found:\n{scope_path}\n\nCreate it with Reporting > Edit scope file.",
+                    self,
+                )
+                return
+        if mode_arg == "android" and not os.path.isfile(value):
+            show_error(f"APK file not found:\n{value}", self)
+            return
+        argv = ["bbt-auto", "--target", value, "--authorized"]
+        if mode_arg:
+            argv += ["--mode", mode_arg]
+        if scope_path and os.path.isfile(scope_path) and mode_arg not in ("system", "android"):
+            argv += ["--scope", scope_path]
+        if deep_flag:
+            argv.append("--deep")
+        if quick_flag:
+            argv.append("--quick")
+        launch_terminal("BBT auto attack", shlex.join(argv), self)
 
     def dialog_web(self) -> None:
         if not which("bbt-workflow"):
