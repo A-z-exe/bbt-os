@@ -454,8 +454,8 @@ detects what the target is (or accepts `--mode`) and runs the matching chain:
 
 | Target | Chain |
 | --- | --- |
-| website / domain / URL | subfinder → httpx → whatweb/sslscan → katana (deep) → nuclei/dalfox/nikto/ffuf/commix → `bbt-audit` + `bbt-surface` → BBT engine `-m auto` → `bbt-exploit` safe PoCs → report |
-| IP / internal CIDR / AD | nmap host discovery + service/version scan → web checks on discovered HTTP(S) ports → SMB/LDAP enumeration (`enum4linux-ng`) → IoT/OT probes → BBT engine → report |
+| website / domain / URL | subfinder → httpx → whatweb/sslscan → katana (deep) → nuclei/dalfox/nikto/ffuf/commix → `bbt-audit` + `bbt-surface` → threat-intel correlation + CVE template checks → BBT engine `-m auto` → `bbt-exploit` safe PoCs → report |
+| IP / internal CIDR / AD | nmap host discovery + service/version scan → web checks on discovered HTTP(S) ports → SMB/LDAP enumeration (`enum4linux-ng`) → IoT/OT probes → threat-intel correlation → BBT engine → report |
 | smart home / IoT / ICS | nmap plus read-only probes: Home Assistant API, LuCI/OpenWrt, ONVIF, MQTT anonymous CONNECT, RTSP OPTIONS, Modbus/S7/TR-069/BACnet exposure |
 | local system | read-only host audit: listeners, sudo rights, SUID, file capabilities, docker/lxd/disk groups, UID 0 accounts, SSH config, cron permissions; concrete issues are marked **CONFIRMED** |
 | APK | `bbt-workflow android`: apktool + jadx, endpoints and hard-coded secret candidates |
@@ -474,7 +474,7 @@ bbt-auto --target local --authorized
 bbt-auto --target ~/samples/app.apk --authorized
 
 # options: --mode web|network|iot|system|android, --quick, --deep,
-#          --rate N, --no-bbt, --dry-run, --out DIR
+#          --rate N, --no-bbt, --no-intel, --dry-run, --out DIR
 ```
 
 Every run writes `~/bbt/runs/auto-<class>-<target>-<time>/` (symlinked as
@@ -485,10 +485,51 @@ Every run writes `~/bbt/runs/auto-<class>-<target>-<time>/` (symlinked as
   reports, raw attack surface and a reporting checklist.
 - `report/findings.json` — machine-readable findings.
 
+Scan depth is tiered so every mode finishes in bounded time:
+
+| Mode | Nuclei template set | BBT engine | Best for |
+| --- | --- | --- | --- |
+| `--quick` | high/critical `exposure,config,misconfig` (~1.4k requests) | skipped | fast first pass |
+| default | medium/high/critical `exposure,config,misconfig` (~3.7k) | no crawl, bounded paths/pages | routine runs |
+| `--deep` | full template corpus, all severities | full crawl + optional tools | dedicated engagements |
+
+Soft-404 / SPA fallback responses are neutralised: `bbt-audit` and `bbt-surface`
+compare each candidate path against a nonexistent-path baseline and require the
+expected content signature, so a single-page app that returns its index page for
+every URL no longer produces dozens of fake "exposed .git/.env" findings.
+Verified surface artifacts (exposed files, source maps, secret candidates) are
+imported into the unified findings table.
+
 The launcher exposes it as **Web / Recon → BBT Auto Attack**. Only use it
 against systems you own or have explicit written permission to test; web,
 network and IoT targets must be listed in the scope file and every run requires
 the authorization checkbox / `--authorized`.
+
+### Threat intelligence (`bbt-intel`)
+
+Newly published vulnerabilities are pulled from the **Exploit-DB RSS feed** and
+the **CISA Known Exploited Vulnerabilities (KEV)** catalog into a local cache
+(`~/.cache/bbt-intel`). `bbt-auto` correlates the collected fingerprint
+(httpx/httpx-toolkit tech, whatweb, sslscan, nmap service versions, open ports)
+against that catalog and:
+
+- adds each match as a candidate finding with its Exploit-DB/KEV reference and CVE;
+- actively checks matched CVE IDs with nuclei's safe CVE templates (`-id CVE-…`);
+- writes `recon/intel-matches.md`, shown in the report under *Recent public exploit intelligence*.
+
+```bash
+bbt-intel sync                 # fetch latest Exploit-DB + CISA KEV (also run by bbt-os-refresh)
+bbt-intel status               # cache state
+bbt-intel list --since 90d     # recent entries (--feed edb|kev|all, --type webapps, --cve ...)
+bbt-intel show EDB-52705       # metadata for an entry (no exploit code is downloaded/run)
+bbt-intel match --tech "Keycloak 26.7.2, Apache Tomcat 9.0" --kev-days 180
+bbt-intel match --tech-file <(httpx -l hosts.txt -tech-detect -silent) --format markdown
+```
+
+`bbt-intel` never downloads or executes Exploit-DB exploit code; matches are
+version/technology candidates that still need a safe version check or manual PoC
+before being reported. Use **Updates → Sync threat intel (Exploit-DB + KEV)** in
+the launcher to refresh the cache.
 
 ## Surface audit
 
@@ -505,8 +546,8 @@ bbt-surface --target https://app.example.com --scope ~/scope.txt --timeout 20 --
 | --- | --- |
 | Response | status, size, final headers, redirect chain |
 | Headers | missing CSP, HSTS, XFO, nosniff, Referrer-Policy, Permissions-Policy; cookies without Secure/HttpOnly/SameSite |
-| Discovery | `robots.txt`, `sitemap.xml`, `security.txt`, `.git/HEAD`, `.env`, `package.json`, with content checks to reject soft-404 pages |
-| JavaScript | `sourceMappingURL` references, external API hosts, secret patterns (AWS, Google, GitHub, Slack, JWT, private keys); referenced source maps probed for `200` |
+| Discovery | `robots.txt`, `sitemap.xml`, `security.txt`, `.git/HEAD`, `.git/config`, `.env`, `.env.local`, `package.json`, `composer.json`, `.DS_Store`, `phpinfo.php`, Swagger (`api-docs`, `swagger-ui.html`, `v2/api-docs`), Spring `actuator/health` / `actuator/env`, `.svn/entries`, directory listings (`ftp/`, `backup/`, `uploads/`). Every candidate is compared with an unknown-path baseline and requires the expected content signature, so SPA soft-404 pages are not reported. Product fingerprints trigger extra read-only probes (e.g. unauthenticated Juice Shop `application-version` / `application-configuration`). |
+| JavaScript | `sourceMappingURL` references, external API hosts, secret patterns (AWS, Google, GitHub, Slack, JWT, private keys); referenced source maps probed for `200` with a JSON `"mappings"` signature |
 | Report | `summary.md` with a prefilled title/severity/steps/evidence/impact/remediation skeleton |
 
 Scope entries may be hosts (`app.example.com`, `*.example.com`) or full URLs.
@@ -521,6 +562,15 @@ bbt-surface --scope ~/scope.txt --check-scope https://api.example.com/srv/app/it
 Signals are written to `findings.txt` and clearly marked as *to verify*; the
 tool never claims a vulnerability on its own. Output goes to
 `~/bbt/runs/surface-<host>-<time>/` and `~/bbt/runs/latest-surface`.
+
+When `bbt-auto` runs `bbt-exploit`, findings from nuclei/dalfox/commix are
+verified by the safe templates in `exploit-templates/`:
+`generic-poc.sh` compares the matched URL against an unknown-path baseline,
+requires a content signature (env file, git metadata, Prometheus metrics,
+Swagger/OpenAPI, source map, phpinfo, archive/SQL dump, plain-text config, …)
+and only then writes `CONFIRMED`. Nikto observations are no longer fed into the
+verifier, and INFO-only captures are kept as evidence instead of polluting the
+findings table.
 
 ## Web security audit (passive)
 

@@ -692,6 +692,10 @@ def build_actions() -> list[dict]:
         keywords="update upgrade refresh")
     add("Updates", "Update nuclei templates", "Download the latest nuclei templates",
         "nuclei -update-templates", "nuclei", icon="download")
+    add("Updates", "Sync threat intel (Exploit-DB + KEV)",
+        "Refresh recent exploit and CISA KEV data used by bbt-auto",
+        "bbt-intel sync && bbt-intel status", "bbt-intel", icon="download",
+        keywords="intel threat exploit-db cve kev vulnerability intelligence sync")
     add("Updates", "Update BBT toolkit", "git pull and reinstall the Python package",
         "", "git", icon="download", keywords="bbt update git")
     add("Updates", "System upgrade", "apt update, full upgrade and tool refresh",

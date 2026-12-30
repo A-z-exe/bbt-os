@@ -23,6 +23,7 @@ DO_WIFI=1
 DO_WORKFLOWS=1
 DO_AUDIT=1
 DO_PERF=1
+DO_INTEL=1
 DO_HEADLESS=0
 
 while [ $# -gt 0 ]; do
@@ -47,6 +48,7 @@ while [ $# -gt 0 ]; do
         --no-workflows) DO_WORKFLOWS=0 ;;
         --no-audit)   DO_AUDIT=0 ;;
         --no-perf)    DO_PERF=0 ;;
+        --no-intel)   DO_INTEL=0 ;;
         --target-user) shift; BBT_TARGET_USER="${1:-}" ;;
         --target-user=*) BBT_TARGET_USER="${1#*=}" ;;
         --help|-h)
@@ -71,6 +73,7 @@ Usage: sudo bbt-os-refresh [options]
   --no-workflows skip the matched workflow engine
   --no-audit     skip the health doctor
   --no-perf      skip automatic system performance tuning (bbt-os-tune)
+  --no-intel     skip Exploit-DB / CISA KEV intelligence sync
   --target-user USER  refresh user-level pieces for USER
   -h, --help     show this help
 EOF
@@ -156,6 +159,11 @@ if [ "$DO_WORKFLOWS" = 1 ]; then
     # shellcheck source=modules/workflows.sh
     source "$HERE/modules/workflows.sh"
     install_workflows
+fi
+if [ "$DO_INTEL" = 1 ] && command -v bbt-intel >/dev/null 2>&1; then
+    step "Vulnerability intelligence"
+    run_as_user timeout 180 bbt-intel sync --quiet \
+        || warn "Exploit-DB / CISA KEV sync failed (offline?); the last cache is kept"
 fi
 if [ "$DO_DESKTOP" = 1 ]; then
     # shellcheck source=modules/desktop.sh

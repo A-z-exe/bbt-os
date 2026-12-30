@@ -355,7 +355,7 @@ else
     warn "BBT toolkit" "not installed in $TH/tools"
 fi
 
-for helper in bbt-wifi bbt-workflow bbt-surface bbt-bounty bbt-ktune bbt-access bbt-android-recovery bbt-smartcard bbt-os-launcher bbt-auto bbt-exploit; do
+for helper in bbt-wifi bbt-workflow bbt-surface bbt-bounty bbt-ktune bbt-access bbt-android-recovery bbt-smartcard bbt-os-launcher bbt-auto bbt-exploit bbt-intel; do
     if [ -x "/usr/local/bin/$helper" ] || [ -x "$TH/.local/bin/$helper" ]; then
         pass "$helper" "installed"
     else

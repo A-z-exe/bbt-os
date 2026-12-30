@@ -12,6 +12,8 @@ install_workflows() {
     install -d /opt/bbt-os/scripts
     install -m 755 "$HERE/scripts/bbt-auto-report.py" /opt/bbt-os/scripts/bbt-auto-report.py
     install -m 755 "$HERE/scripts/bbt-auto-iot.py" /opt/bbt-os/scripts/bbt-auto-iot.py
+    install -m 755 "$HERE/scripts/bbt-intel.py" /opt/bbt-os/scripts/bbt-intel.py
+    install -m 755 "$HERE/scripts/bbt-intel.py" /usr/local/bin/bbt-intel
     install -m 755 "$HERE/scripts/bbt-exploit.sh" /opt/bbt-os/scripts/bbt-exploit.sh
     install -d -o "$TARGET_USER" -g "$TARGET_GROUP" "$TARGET_HOME/bbt/runs" "$TARGET_HOME/bbt/bounty"
     ok "bbt-workflow ready: web, wordpress, android and ad recipes"
@@ -20,4 +22,5 @@ install_workflows() {
     ok "bbt-access ready: password-protected web terminal with a public link"
     ok "bbt-audit ready: passive web security audit for authorized targets"
     ok "bbt-auto ready: autonomous web/network/IoT/system/APK attack chains with unified report"
+    ok "bbt-intel ready: Exploit-DB RSS + CISA KEV intelligence for bbt-auto fingerprint matching"
 }

@@ -181,6 +181,11 @@ def main() -> int:
         lines += fence(expl.strip(), "markdown")
         lines.append("")
 
+    # Recent public exploit intelligence (Exploit-DB RSS + CISA KEV).
+    intel_md = read_text(out / "recon" / "intel-matches.md", 16000)
+    if intel_md.strip():
+        lines += ["## Recent public exploit intelligence", "", intel_md.strip(), ""]
+
     # Embedded engine report(s).
     for summary_dir in sorted((out / "engine").glob("*")) if (out / "engine").exists() else []:
         md = summary_dir / "SECURITY_REPORT.md"
@@ -207,6 +212,7 @@ def main() -> int:
         snippets.append(("Nuclei findings", out / "scan" / "nuclei.txt", 80))
         snippets.append(("Nmap target scan", out / "scan" / "nmap-target.txt", 80))
         snippets.append(("Nmap range scan", out / "scan" / "nmap-range.txt", 80))
+        snippets.append(("Recent CVE nuclei hits", out / "scan" / "nuclei-intel.txt", 60))
     if args.mode == "system":
         snippets.append(("Listening services", out / "evidence-system" / "listening.txt", 80))
         snippets.append(("SUID binaries", out / "evidence-system" / "suid.txt", 80))

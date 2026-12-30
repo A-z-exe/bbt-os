@@ -146,7 +146,7 @@ printf 'target: %s\nscope: %s\nstarted: %s\n' "$URL" "$SCOPE" "$(date -Is)" >"$R
 
 # --- redirect-aware fetch, never leaving scope -----------------------------
 fetch_in_scope() {
-    local url=$1 out=$2 cur=$1 code loc next cur_host hops=0
+    local url=$1 out=$2 cur=$1 code loc next cur_auth hops=0
     : >"$out.chain"
     while :; do
         rm -f "$out.hdr"
@@ -156,12 +156,12 @@ fetch_in_scope() {
         case "$code" in
             301|302|303|307|308)
                 printf '%s -> %s (%s)\n' "$cur" "$loc" "$code" >>"$out.chain"
-                cur_host=$(norm_host "$cur")
+                cur_auth=$(norm_authority "$cur")
                 case "$loc" in
                     http://*|https://*) next=$loc ;;
                     //*) next="$SCHEME:$loc" ;;
-                    /*) next="$SCHEME://$cur_host$loc" ;;
-                    *) next="$SCHEME://$cur_host/$loc" ;;
+                    /*) next="$SCHEME://$cur_auth$loc" ;;
+                    *) next="$SCHEME://$cur_auth/$loc" ;;
                 esac
                 if ! scope_allows "$next" "$SCOPE"; then
                     printf 'redirect-left-scope: %s -> %s\n' "$cur" "$next" >>"$RUN/findings.txt"
@@ -205,26 +205,78 @@ esac
 looks_like() {
     case "$1" in
         .git/HEAD)     head -c 200 "$2" 2>/dev/null | grep -qE '^([0-9a-f]{40}|ref: refs/)' ;;
-        .env)          grep -qE '^[A-Z0-9_]+=' "$2" 2>/dev/null ;;
-        package.json)  grep -qE '"[a-z]+"[[:space:]]*:' "$2" 2>/dev/null ;;
-        *)             return 0 ;;
+        .git/config)   grep -qE '^\[(core|remote|branch)' "$2" 2>/dev/null ;;
+        .env|.env.local)
+                       grep -qE '^[A-Za-z_][A-Za-z0-9_]*=' "$2" 2>/dev/null \
+                           && ! sed -e 's/^[[:space:]]*//' "$2" 2>/dev/null | head -c 1 | grep -q '<' ;;
+        package.json|composer.json)
+                       sed -e 's/^[[:space:]]*//' "$2" 2>/dev/null | head -c 1 | grep -q '{' \
+                           && grep -qE '"(name|version|dependencies|require|scripts)"[[:space:]]*:' "$2" 2>/dev/null ;;
+        .DS_Store)     [ "$(head -c 4 "$2" 2>/dev/null)" = "Bud1" ] ;;
+        phpinfo.php)   grep -qiE 'phpinfo\(\)|PHP Version|php\.ini' "$2" 2>/dev/null ;;
+        api-docs|swagger-ui.html|v2/api-docs|openapi.json)
+                       grep -qE 'Swagger UI|"swagger"[[:space:]]*:|"openapi"[[:space:]]*:' "$2" 2>/dev/null ;;
+        actuator/health|actuator/env)
+                       grep -qE '"(status|propertySources|activeProfiles)"[[:space:]]*:' "$2" 2>/dev/null ;;
+        .svn/entries)  head -c 40 "$2" 2>/dev/null | grep -qE '^[0-9]+|^dir$' ;;
+        ftp/|backup/|uploads/)
+                       grep -qiE '<title>[^<]*(index of|listing directory|directory listing|directory index)|<h1>Index of|<h1>Directory' "$2" 2>/dev/null ;;
+        *)             return 1 ;;
     esac
 }
-for p in robots.txt sitemap.xml .well-known/security.txt .git/HEAD .env package.json; do
+# Soft-404 baseline: an unknown path on an SPA returns the same index page as
+# every other path. Anything identical to this baseline is not exposed.
+fetch_in_scope "$BASE/.bbt-nonexistent-$RANDOM$RANDOM" "$RUN/evidence/soft404"
+SOFT404_HASH=$(sha256sum "$RUN/evidence/soft404" 2>/dev/null | awk '{print $1}')
+ARTIFACT_PATHS=".git/HEAD .git/config .env .env.local package.json composer.json .DS_Store phpinfo.php api-docs swagger-ui.html v2/api-docs actuator/health actuator/env .svn/entries ftp/ backup/ uploads/"
+for p in robots.txt sitemap.xml .well-known/security.txt $ARTIFACT_PATHS; do
     safe=$(printf '%s' "$p" | tr '/.' '__')
     fetch_in_scope "$BASE/$p" "$RUN/evidence/$safe"
     code=$(cat "$RUN/evidence/$safe.code" 2>/dev/null || echo 000)
     size=$(wc -c <"$RUN/evidence/$safe" 2>/dev/null || echo 0)
     printf '%-28s %s %s bytes\n' "$p" "$code" "$size" >>"$RUN/discovery.txt"
-    case "$p:$code" in
-        .git/HEAD:200|.env:200|package.json:200)
-            if looks_like "$p" "$RUN/evidence/$safe"; then
+    case " $ARTIFACT_PATHS " in
+        *" $p "*) ;;
+        *) continue ;;
+    esac
+    case "$code" in
+        200)
+            hash=$(sha256sum "$RUN/evidence/$safe" 2>/dev/null | awk '{print $1}')
+            if [ -n "$SOFT404_HASH" ] && [ "$hash" = "$SOFT404_HASH" ]; then
+                printf 'possible-soft-404: /%s returned 200 identical to the unknown-path baseline\n' "$p" >>"$RUN/findings.txt"
+            elif looks_like "$p" "$RUN/evidence/$safe"; then
                 printf 'exposed-artifact: /%s (%s bytes)\n' "$p" "$size" >>"$RUN/findings.txt"
             else
                 printf 'possible-soft-404: /%s returned 200 with unrelated content\n' "$p" >>"$RUN/findings.txt"
             fi ;;
+        401|403)
+            printf 'access-controlled: /%s returned %s\n' "$p" "$code" >>"$RUN/discovery.txt" ;;
     esac
 done
+
+# --- 2b. product-specific read-only exposure probes ------------------------
+# Triggered only when the root page clearly identifies the product; every
+# request goes through the same scope-checked fetch and soft-404 logic.
+if grep -qiE 'owasp[ _-]*juice[ _-]*shop|juice[.-]?shop' "$RUN/evidence/root" "$RUN/headers.txt" 2>/dev/null; then
+    for p in rest/admin/application-version rest/admin/application-configuration; do
+        safe=$(printf '%s' "$p" | tr '/.' '__')
+        fetch_in_scope "$BASE/$p" "$RUN/evidence/$safe"
+        code=$(cat "$RUN/evidence/$safe.code" 2>/dev/null || echo 000)
+        size=$(wc -c <"$RUN/evidence/$safe" 2>/dev/null || echo 0)
+        printf '%-40s %s %s bytes\n' "$p" "$code" "$size" >>"$RUN/discovery.txt"
+        [ "$code" = "200" ] || continue
+        hash=$(sha256sum "$RUN/evidence/$safe" 2>/dev/null | awk '{print $1}')
+        [ -n "$SOFT404_HASH" ] && [ "$hash" = "$SOFT404_HASH" ] && continue
+        case "$p" in
+            rest/admin/application-version)
+                grep -qE '"version"[[:space:]]*:' "$RUN/evidence/$safe" \
+                    && printf 'exposed-artifact: /%s (%s bytes, unauthenticated version disclosure)\n' "$p" "$size" >>"$RUN/findings.txt" ;;
+            rest/admin/application-configuration)
+                grep -qE '"(config|application|challenges)"[[:space:]]*:' "$RUN/evidence/$safe" \
+                    && printf 'exposed-artifact: /%s (%s bytes, unauthenticated application configuration)\n' "$p" "$size" >>"$RUN/findings.txt" ;;
+        esac
+    done
+fi
 
 # --- 3. JavaScript bundles ------------------------------------------------
 grep -oE 'src="[^"]+\.js[^"]*"' "$RUN/evidence/root" 2>/dev/null \
@@ -274,8 +326,18 @@ if [ -s "$RUN/maps.txt" ]; then
             *) mapurl="${burl%/*}/$mpath" ;;
         esac
         scope_allows "$mapurl" "$SCOPE" || continue
-        "${CURL[@]}" -o /dev/null -w '%{http_code}' "$mapurl" 2>/dev/null \
-            | grep -q '^200$' && printf 'exposed-source-map: %s\n' "$mpath" >>"$RUN/findings.txt"
+        mapbody="$RUN/evidence/sourcemap.tmp"
+        mapcode=$("${CURL[@]}" -o "$mapbody" -w '%{http_code}' "$mapurl" 2>/dev/null || true)
+        mapcode=${mapcode:-000}
+        if [ "$mapcode" = "200" ] && [ -s "$mapbody" ]; then
+            maphash=$(sha256sum "$mapbody" 2>/dev/null | awk '{print $1}')
+            if [ -n "$SOFT404_HASH" ] && [ "$maphash" = "$SOFT404_HASH" ]; then
+                :
+            elif sed -e 's/^[[:space:]]*//' "$mapbody" | head -c 1 | grep -q '{'; then
+                printf 'exposed-source-map: %s\n' "$mpath" >>"$RUN/findings.txt"
+            fi
+        fi
+        rm -f "$mapbody"
     done <"$RUN/maps.txt"
 fi
 

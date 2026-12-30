@@ -50,6 +50,8 @@ Usage: bbt-auto --target TARGET [options]
   --rate N              Requests per second for web tools (default 20)
   --allow-private       Allow private/loopback targets in the BBT engine
   --no-bbt              Skip the BugBountyToolkit engine (-m auto) stage
+  --no-intel            Skip Exploit-DB / CISA KEV fingerprint correlation
+                        (enabled by default, syncs the intel cache when stale)
   --dry-run             Print the plan without touching the target
   -h, --help            Show this help
 
@@ -61,7 +63,7 @@ EOF
 }
 
 TARGET=""; SCOPE=""; OUT=""; MODE="auto"; AUTHORIZED=0
-DEEP=0; QUICK=0; RATE=20; TIMEOUT=15; ALLOW_PRIVATE=0; USE_BBT=1; DRY=0
+DEEP=0; QUICK=0; RATE=20; TIMEOUT=15; ALLOW_PRIVATE=0; USE_BBT=1; USE_INTEL=1; DRY=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -82,6 +84,7 @@ while [ $# -gt 0 ]; do
         --timeout=*) TIMEOUT=${1#*=}; shift ;;
         --allow-private) ALLOW_PRIVATE=1; shift ;;
         --no-bbt) USE_BBT=0; shift ;;
+        --no-intel) USE_INTEL=0; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
@@ -104,6 +107,7 @@ find_script() {
 EXPLOIT_SCRIPT="$(find_script bbt-exploit.sh || true)"
 REPORT_SCRIPT="$(find_script bbt-auto-report.py || true)"
 IOT_SCRIPT="$(find_script bbt-auto-iot.py || true)"
+INTEL_SCRIPT="$(find_script bbt-intel.py || true)"
 
 # ---------------------------------------------------------------------------
 # scope helpers
@@ -439,6 +443,41 @@ import_audit() {
     done
 }
 
+import_surface() {
+    local f line rel sev status
+    for f in "$OUT"/surface/bbt/runs/surface-*/findings.txt; do
+        [ -f "$f" ] || continue
+        rel=${f#"$OUT"/}
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            case "$line" in
+                exposed-artifact:*)
+                    local asev=medium
+                    case "$line" in
+                        */.env*|*/.git*|*/.DS_Store*|*backup*|*.sql*|*.zip*|*.bak*|*.kdbx*|*secret*|*actuator/env*) asev=high ;;
+                        *) asev=medium ;;
+                    esac
+                    add_finding web "$TARGET" "Surface: exposed artifact${line#exposed-artifact:}" "$asev" CONFIRMED \
+                        "$line (see $rel)" \
+                        "Remove the exposed file from the web root and rotate any credentials it contains." ;;
+                secret-candidate:*)
+                    add_finding web "$TARGET" "Surface: secret candidate in JS bundle" high UNCONFIRMED \
+                        "$line (see $rel)" \
+                        "Verify whether the key is live, revoke/rotate it and remove secrets from client bundles." ;;
+                exposed-source-map:*)
+                    add_finding web "$TARGET" "Surface: exposed source map${line#exposed-source-map:}" medium UNCONFIRMED \
+                        "$line (see $rel)" \
+                        "Stop publishing .map files to production or restrict access to them." ;;
+                redirect-left-scope:*)
+                    add_finding web "$TARGET" "Surface: redirect leaves scope" low UNCONFIRMED \
+                        "$line (see $rel)" \
+                        "Review the redirect target; open redirects can be used in phishing and OAuth flows." ;;
+                *) : ;;  # missing-header / soft-404 are covered by bbt-audit or informational
+            esac
+        done <"$f"
+    done
+}
+
 import_exploit_evidence() {
     local evdir rel status details vuln
     for evdir in "$OUT"/exploit/evidence/*/; do
@@ -454,9 +493,10 @@ import_exploit_evidence() {
                     "${details:-verification.txt=CONFIRMED} (evidence: $rel)" \
                     "Remediate the confirmed vulnerability, rotate any exposed secrets and re-verify with bbt-exploit." ;;
             INFO)
-                add_finding web "$TARGET" "Verified surface: $vuln" "info" "INFO" \
-                    "${details:-verification.txt=INFO} (evidence: $rel)" \
-                    "Informational - review the captured evidence before reporting." ;;
+                # Templates emit INFO when a request merely completed (e.g. the
+                # generic capture on a Nikto observation). That is evidence, not
+                # a finding; it stays under exploit/evidence but not in findings.tsv.
+                : ;;
             UNCONFIRMED|*)
                 add_finding web "$TARGET" "PoC not confirmed: $vuln" "low" "UNCONFIRMED" \
                     "${details:-verification.txt=$status} (evidence: $rel)" \
@@ -469,26 +509,105 @@ import_engine_findings() {
     local summaries=() path
     mapfile -t summaries < <(find "$OUT/engine" -name scan_summary.json -type f 2>/dev/null)
     [ "${#summaries[@]}" -gt 0 ] || return 0
-    while IFS=$'\t' read -r sev title ftarget cat evidence remediation path; do
+    while IFS=$'\x1f' read -r sev title ftarget cat evidence remediation path; do
         [ -n "$title" ] || continue
-        add_finding "${MODE/web}" "${ftarget:-$TARGET}" "BBT engine: $title" "${sev:-info}" "UNCONFIRMED" \
-            "${evidence:-$cat} (see ${path#"$OUT"/})" "$remediation"
+        add_finding "${MODE:-web}" "${ftarget:-$TARGET}" "BBT engine: $title" "${sev:-info}" "UNCONFIRMED" \
+            "${evidence:-$cat} (see ${path#"$OUT"/})" "${remediation:-Review and remediate the reported issue.}"
     done < <(python3 - "${summaries[@]}" <<'PY'
-import json, sys
+import hashlib, json, random, re, ssl, sys, urllib.parse, urllib.request
+
+CTX = ssl._create_unverified_context()
+UA = "Mozilla/5.0 bbt-auto/soft404-filter"
+_cache = {}
+
+
+def fetch(url):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=5, context=CTX) as resp:
+            data = resp.read(300000)
+            return resp.status, hashlib.sha256(data).hexdigest()
+    except Exception:
+        return None, None
+
+
+def soft404(url, origin):
+    pu, po = urllib.parse.urlsplit(url), urllib.parse.urlsplit(origin)
+    if pu.scheme not in ("http", "https") or pu.netloc.lower() != po.netloc.lower():
+        return False
+    base_origin = f"{pu.scheme}://{pu.netloc}"
+    if base_origin not in _cache:
+        bcode, bhash = fetch(f"{base_origin}/.bbt-nonexistent-{random.randint(100000, 999999)}")
+        _cache[base_origin] = (bcode, bhash)
+    bcode, bhash = _cache[base_origin]
+    if bcode != 200 or not bhash:
+        return False
+    code, h = fetch(url)
+    return code == 200 and h == bhash
+
+
+def candidate_urls(finding):
+    target = str(finding.get("target") or "")
+    evidence = str(finding.get("evidence") or "")
+    urls = []
+    tp = urllib.parse.urlsplit(target) if "://" in target else None
+    if tp and tp.path not in ("", "/"):
+        urls.append(target)
+    urls += re.findall(r"https?://[^\s)\"']+", evidence)
+    seen, out = set(), []
+    for u in urls:
+        u = u.rstrip(".,;")
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def filter_evidence(finding):
+    target = str(finding.get("target") or "")
+    evidence = str(finding.get("evidence") or "")
+    category = str(finding.get("category") or "")
+    if category not in ("endpoint-discovery", "content-discovery"):
+        return evidence, 0, 0
+    if not re.search(r"https?://", evidence):
+        return evidence, 0, 0
+    keep, checked = set(), 0
+    for u in candidate_urls(finding):
+        if checked >= 12:
+            break
+        checked += 1
+        if not soft404(u, target):
+            keep.add(u)
+    new_lines = []
+    for ln in evidence.splitlines():
+        ln_urls = re.findall(r"https?://[^\s)\"']+", ln)
+        if ln_urls and not any(u.rstrip(".,;") in keep for u in ln_urls):
+            continue
+        new_lines.append(ln)
+    return "\n".join(new_lines).strip(), checked, len(keep)
+
+
 for path in sys.argv[1:]:
     try:
         data = json.load(open(path, encoding="utf-8", errors="replace"))
     except Exception:
         continue
     for f in data.get("findings", []) or []:
-        cols = [f.get("severity", "info"), f.get("title", ""), f.get("target", ""),
-                f.get("category", ""), f.get("evidence", ""), f.get("remediation", ""), path]
-        clean = lambda s: str(s).replace("\t", " ").replace("\n", " ")[:400]
-        print("\t".join(clean(c) for c in cols))
+        evidence, checked, kept = filter_evidence(f)
+        title = str(f.get("title") or "")
+        cat = str(f.get("category") or "")
+        if cat in ("endpoint-discovery", "content-discovery") and checked and kept == 0:
+            # every referenced URL was just the SPA soft-404 fallback page
+            continue
+        if checked and kept != checked:
+            title = re.sub(r"\(\d+\)", f"({kept})", title)
+        cols = [f.get("severity", "info"), title, f.get("target", "") or "",
+                cat, evidence or "", f.get("remediation", "") or "", path]
+        clean = lambda s: str(s).replace("\x1f", " ").replace("\n", " ").replace("\r", " ")[:800]
+        print("\x1f".join(clean(c) for c in cols))
 PY
     )
 }
-
 run_engine() {
     [ "$USE_BBT" = 1 ] || return 0
     if [ "$QUICK" = 1 ]; then
@@ -501,16 +620,121 @@ run_engine() {
     local args=(-t "$TARGET" -m auto --authorized --skip-legal --no-color -o "$OUT/engine"
                 --rate "$RATE" --timeout "$TIMEOUT" --command-timeout 120
                 --max-paths 200 --max-pages 15 --crawl-depth 2)
+    if [ "$DEEP" = 1 ]; then
+        args+=(--deep)
+    else
+        # The engine's crawler + path discovery can spend many minutes on an
+        # SPA (e.g. Juice Shop) without adding findings. Bound it for the
+        # normal run; --deep restores full crawling.
+        args+=(--no-crawl --max-paths 100 --max-pages 8 --max-injection-urls 6 --max-injection-params 4)
+    fi
     [ -n "$SCOPE" ] && [ -f "$SCOPE" ] && args+=(--scope-file "$SCOPE")
-    [ "$DEEP" = 1 ] && args+=(--deep)
     # On small/lab targets the full optional-tool sweep can stall for minutes;
     # only run it in deep mode.
     [ "$DEEP" = 1 ] || args+=(--no-optional-tools)
-    if [ "$MODE" = network ] || [ "$MODE" = iot ] || [ "$ALLOW_PRIVATE" = 1 ]; then
+    # Loopback / RFC1918 targets are already authorised through the scope
+    # file, so pass the engine's --allow-private gate automatically for them.
+    if [ "$MODE" = network ] || [ "$MODE" = iot ] || [ "$ALLOW_PRIVATE" = 1 ] \
+            || [ "$(target_is_private "$TARGET")" = "1" ]; then
         args+=(--allow-private)
     fi
     run_limit 600 "BBT engine (-m auto)" bbt "${args[@]}"
     if [ "$DRY" = 0 ]; then import_engine_findings; fi
+}
+
+run_intel() {
+    # Correlate collected fingerprints with recent Exploit-DB / CISA KEV data
+    # and actively test any matched CVE IDs with nuclei's safe CVE templates.
+    [ "$USE_INTEL" = 1 ] || return 0
+    local intel=()
+    if [ -n "$INTEL_SCRIPT" ]; then
+        intel=(python3 "$INTEL_SCRIPT")
+    elif have bbt-intel; then
+        intel=(bbt-intel)
+    else
+        warn "bbt-intel not found; skipping threat-intel correlation"
+        return 0
+    fi
+    local fp="$OUT/recon/fingerprint.txt" f
+    : >"$fp"
+    for f in "$OUT/recon/live.txt" "$OUT/recon/web-live.txt" "$OUT/recon/alive.txt" \
+             "$OUT/scan/open-ports.tsv" "$OUT"/scan/whatweb_*.txt "$OUT"/scan/sslscan_*.txt \
+             "$OUT"/scan/nmap-*.txt; do
+        [ -f "$f" ] || continue
+        printf '\n# %s\n' "$(basename "$f")" >>"$fp"
+        head -c 120000 "$f" >>"$fp" 2>/dev/null || true
+    done
+    if [ ! -s "$fp" ]; then
+        log "no target fingerprints available; skipping threat-intel correlation"
+        return 0
+    fi
+    if [ "$DRY" = 1 ]; then
+        log "[dry-run] threat-intel correlation (Exploit-DB + CISA KEV) and CVE template checks"
+        return 0
+    fi
+
+    local cache="${BBT_INTEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bbt-intel}/catalog.json"
+    if [ ! -s "$cache" ] || [ -n "$(find "$cache" -mtime +1 2>/dev/null)" ]; then
+        run_limit 180 "Threat intel sync (Exploit-DB + CISA KEV)" "${intel[@]}" sync --quiet
+    fi
+
+    local jout="$OUT/recon/intel-matches.json" md="$OUT/recon/intel-matches.md" kdays=180
+    [ "$DEEP" = 1 ] && kdays=365
+    log "Threat intel correlation (recent Exploit-DB + CISA KEV)"
+    if ! timeout 120 "${intel[@]}" match --tech-file "$fp" --kev-days "$kdays" --limit 30 \
+            --format json --write-md "$md" >"$jout" 2>>"$AGENT_LOG"; then
+        warn "threat-intel matching failed; see $AGENT_LOG"
+        return 0
+    fi
+    local nmatches
+    nmatches=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("matches",[])))' "$jout" 2>/dev/null || echo 0)
+    [ -n "$md" ] && [ -f "$md" ] && log "intel matches: $nmatches (see recon/intel-matches.md)"
+    while IFS=$'\t' read -r sev title evidence remediation cves; do
+        [ -n "$title" ] || continue
+        add_finding "$MODE" "$TARGET" "$title" "${sev:-info}" "UNCONFIRMED" "$evidence" "$remediation"
+    done < <(python3 - "$jout" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8", errors="replace"))
+except Exception:
+    sys.exit(0)
+clean = lambda s: str(s).replace("\t", " ").replace("\n", " ").strip()
+for m in data.get("matches", []):
+    ev = m.get("evidence", "")
+    cves = ",".join(m.get("cves") or [])
+    if cves:
+        ev += f" [CVEs: {cves}]"
+    title = f"Intel ({m.get('source','?')}): {m.get('title','')}"
+    print("\t".join(clean(x)[:500] for x in (m.get("severity", "info"), title, ev,
+                                                m.get("remediation", ""), cves)))
+PY
+    )
+
+    # Active, non-destructive version checks for the matched CVE IDs.
+    local cves="" liveurls="$OUT/recon/live-urls.txt"
+    cves=$(python3 - "$jout" <<'PY'
+import json, re, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8", errors="replace"))
+except Exception:
+    sys.exit(0)
+ids = []
+for m in data.get("matches", []):
+    for c in m.get("cves") or []:
+        c = c.upper()
+        if re.fullmatch(r"CVE-\d{4}-\d{4,7}", c) and c not in ids:
+            ids.append(c)
+print(",".join(ids[:15]))
+PY
+    )
+    if [ -n "$cves" ] && [ -s "$liveurls" ] && have nuclei && [ "${#cves}" -le 200 ]; then
+        run_limit 300 "nuclei CVE checks for matched intel ($cves)" nuclei -l "$liveurls" \
+            -id "$cves" -etags intrusive,dos,fuzz,bruteforce,default-login,headless \
+            -timeout 5 -retries 0 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei-intel.txt"
+        import_nuclei "$OUT/scan/nuclei-intel.txt" "$MODE" "Nuclei (recent CVE)"
+    elif [ -n "$cves" ]; then
+        log "matched CVEs ($cves) have no runnable nuclei check on this target type; listed for manual verification"
+    fi
 }
 
 run_exploit_phase() {
@@ -526,6 +750,32 @@ run_exploit_phase() {
 # ---------------------------------------------------------------------------
 # web pipeline
 # ---------------------------------------------------------------------------
+is_ip() {
+    case "$1" in *:*) return 0 ;; esac
+    printf '%s' "$1" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+}
+target_is_private() {
+    python3 - "$1" <<'PY'
+import ipaddress, sys
+from urllib.parse import urlparse
+raw = sys.argv[1].strip()
+host = urlparse(raw).hostname if "://" in raw else raw.split("/", 1)[0]
+if host:
+    host = host.rsplit("@", 1)[-1]
+    if host.startswith("["):
+        host = host[1:host.find("]")]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+if host == "localhost":
+    print("1")
+else:
+    try:
+        ip = ipaddress.ip_address(host or "")
+        print("1" if (ip.is_private or ip.is_loopback or ip.is_link_local) else "0")
+    except ValueError:
+        print("0")
+PY
+}
 web_host() { printf '%s' "$1" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#[/?#].*$##; s#^[^@]*@##'; }
 web_authority() { printf '%s' "$1" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#[/?#].*$##'; }
 
@@ -539,8 +789,10 @@ pipeline_web() {
     # --- recon ---------------------------------------------------------
     local subs="$OUT/recon/subdomains.txt"
     printf '%s\n' "$host" >"$subs"
-    if [ "$QUICK" = 0 ] && have subfinder; then
-        run_limit 240 "subfinder $domain" subfinder -d "$domain" -silent -o "$OUT/recon/subfinder.txt"
+    # Passive subdomain enumeration only makes sense for a domain; running it
+    # for an IP target hangs on the passive sources until the timeout.
+    if [ "$QUICK" = 0 ] && have subfinder && ! is_ip "$host" && [ "$host" != "localhost" ]; then
+        run_limit 180 "subfinder $domain" subfinder -d "$domain" -silent -o "$OUT/recon/subfinder.txt"
         [ -s "$OUT/recon/subfinder.txt" ] && sort -u "$subs" "$OUT/recon/subfinder.txt" -o "$subs"
     fi
     local inscope="$OUT/recon/subdomains.in-scope.txt"
@@ -553,10 +805,17 @@ pipeline_web() {
     sort -u "$inscope" -o "$inscope"
     log "in-scope hosts: $(wc -l <"$inscope")"
 
-    local liveurls="$OUT/recon/live-urls.txt" hx=""
+    local liveurls="$OUT/recon/live-urls.txt" hx="" probe_list="$OUT/recon/probe-list.txt"
     hx=$(pick_httpx || true)
+    # Keep the host entries for subdomain discovery, but probe the exact target
+    # URL as well: it may carry a non-default port or scheme that would be
+    # lost if httpx only received the bare hostname.
+    cp "$inscope" "$probe_list"
+    case "$target" in
+        http://*|https://*) grep -qxF "$target" "$probe_list" || printf '%s\n' "$target" >>"$probe_list" ;;
+    esac
     if [ -n "$hx" ]; then
-        run_limit 300 "httpx probing" "$hx" -l "$inscope" -silent -title -tech-detect \
+        run_limit 300 "httpx probing" "$hx" -l "$probe_list" -silent -title -tech-detect \
             -status-code -web-server -o "$OUT/recon/live.txt"
         grep -oE 'https?://[^[:space:]]+' "$OUT/recon/live.txt" 2>/dev/null | sort -u >"$liveurls" || true
     else
@@ -598,18 +857,27 @@ pipeline_web() {
             -o "$OUT/recon/crawl.txt"
     fi
     if have nuclei; then
-        # Quick mode uses the small exposure/config/misconfig template set;
-        # the full template corpus is thousands of requests and is reserved
-        # for the normal/deep run.
+        # Tiered nuclei sets so every mode finishes inside its time budget:
+        #   quick  - high/critical exposure/config/misconfig (~1.4k requests)
+        #   normal - medium/high/critical exposure/config/misconfig (~3.7k)
+        #   deep   - full template corpus, all severities
+        # Low/medium header/config gaps are already covered by bbt-audit and
+        # bbt-surface, and matched CVEs are checked separately by run_intel.
         if [ "$QUICK" = 1 ]; then
             run_limit 300 "nuclei templates (quick set)" nuclei -l "$liveurls" \
-                -tags exposure,config,misconfig -severity low,medium,high,critical \
+                -tags exposure,config,misconfig -severity high,critical \
                 -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
                 -timeout 4 -retries 0 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
-        else
-            run_limit 600 "nuclei templates" nuclei -l "$liveurls" -severity low,medium,high,critical \
+        elif [ "$DEEP" = 1 ]; then
+            run_limit 1200 "nuclei templates (deep, full corpus)" nuclei -l "$liveurls" \
+                -severity low,medium,high,critical \
                 -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
                 -timeout 5 -retries 1 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
+        else
+            run_limit 420 "nuclei templates (balanced set)" nuclei -l "$liveurls" \
+                -tags exposure,config,misconfig -severity medium,high,critical \
+                -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
+                -timeout 5 -retries 0 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
         fi
         if [ "$DRY" = 0 ]; then import_nuclei "$OUT/scan/nuclei.txt" web; fi
     fi
@@ -617,13 +885,16 @@ pipeline_web() {
         run_limit 300 "dalfox XSS scan" dalfox file "$liveurls" --silence --workers 10 \
             -o "$OUT/scan/dalfox.txt"
     fi
-    if [ "$QUICK" = 0 ]; then
+    # nikto, ffuf and commix are slow (several minutes each at a polite rate)
+    # and are the noisiest tools on SPA targets, so they run only in --deep.
+    if [ "$DEEP" = 1 ]; then
         if have nikto && [ -n "$first_url" ]; then
             run_limit 300 "nikto $first_url" nikto -h "$first_url" -maxtime 240s -o "$OUT/scan/nikto.txt"
         fi
         if have ffuf && [ -n "$first_url" ] && [ -f /usr/share/seclists/Discovery/Web-Content/common.txt ]; then
+            # -ac auto-calibrates against soft-404/SPA responses.
             run_limit 300 "ffuf content discovery" ffuf -u "${first_url%/}/FUZZ" \
-                -w /usr/share/seclists/Discovery/Web-Content/common.txt \
+                -w /usr/share/seclists/Discovery/Web-Content/common.txt -ac \
                 -rate "$RATE" -mc 200,204,301,302,401,403 -o "$OUT/scan/ffuf.json" -of json
         fi
         if have commix && [ -n "$first_url" ]; then
@@ -642,8 +913,12 @@ pipeline_web() {
             run_limit 180 "bbt-surface (headers, discovery, JS bundles)" \
                 env HOME="$OUT/surface" bbt-surface --target "$first_url" --scope "$SCOPE" \
                 --authorized --timeout "$TIMEOUT"
+            [ "$DRY" = 0 ] && import_surface
         fi
     fi
+
+    # --- recent public exploit / KEV intelligence -----------------------
+    run_intel
 
     # --- BBT engine autonomous run -------------------------------------
     run_engine
@@ -832,13 +1107,18 @@ PY
         if have nuclei; then
             if [ "$QUICK" = 1 ]; then
                 run_limit 300 "nuclei on discovered web services (quick set)" nuclei -l "$weburls" \
-                    -tags exposure,config,misconfig -severity low,medium,high,critical \
+                    -tags exposure,config,misconfig -severity high,critical \
                     -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
                     -timeout 4 -retries 0 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
-            else
-                run_limit 600 "nuclei on discovered web services" nuclei -l "$weburls" \
-                    -severity medium,high,critical -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
+            elif [ "$DEEP" = 1 ]; then
+                run_limit 1200 "nuclei on discovered web services (deep)" nuclei -l "$weburls" \
+                    -severity low,medium,high,critical -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
                     -timeout 5 -retries 1 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
+            else
+                run_limit 420 "nuclei on discovered web services (balanced set)" nuclei -l "$weburls" \
+                    -tags exposure,config,misconfig -severity medium,high,critical \
+                    -etags intrusive,fuzz,bruteforce,dos,default-login,headless \
+                    -timeout 5 -retries 0 -ni -rl "$RATE" -c 10 -o "$OUT/scan/nuclei.txt"
             fi
             import_nuclei "$OUT/scan/nuclei.txt" "$MODE"
         fi
@@ -874,6 +1154,9 @@ PY
             done < <(timeout 120 python3 "$IOT_SCRIPT" --host "$h" --ports "$ports" 2>>"$AGENT_LOG" || true)
         done
     fi
+
+    # --- recent public exploit / KEV intelligence -----------------------
+    run_intel
 
     # --- BBT engine + exploit verification -----------------------------
     run_engine

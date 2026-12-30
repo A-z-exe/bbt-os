@@ -395,12 +395,60 @@ echo "## Sensitive paths" >>"$RUN/report.md"
 echo "" >>"$RUN/report.md"
 echo "| Path | HTTP code | Note |" >>"$RUN/report.md"
 echo "|---|---|---|" >>"$RUN/report.md"
-PROBE_PATHS=".git/HEAD .git/config .env .env.local api/ vendor/ includes/ admin/ admin/login.php phpmyadmin/ server-status backup.zip web.config .htaccess robots.txt sitemap.xml"
+PROBE_PATHS=".git/HEAD .git/config .env .env.local api/ vendor/ includes/ admin/ admin/login.php phpmyadmin/ server-status backup.zip web.config .htaccess"
+# Soft-404 baseline: many SPAs answer every unknown path with HTTP 200 and the
+# same index page. A status code alone is therefore not evidence of exposure.
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/bbt-audit.XXXXXX")
+trap 'rm -rf "$TMPD"' EXIT
+base_body="$TMPD/soft404.body"
+base_code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" --max-redirs 0 -o "$base_body" \
+    -w '%{http_code}' "$BASE/.bbt-nonexistent-$RANDOM$RANDOM" 2>/dev/null || true)
+base_code=${base_code:-000}
+base_hash=$(sha256sum "$base_body" 2>/dev/null | awk '{print $1}')
+echo "- Soft-404 baseline: HTTP $base_code ($(wc -c <"$base_body" 2>/dev/null | tr -d ' ') bytes, sha256 ${base_hash:0:12})" >>"$RUN/report.md"
+echo "" >>"$RUN/report.md"
+
 for p in $PROBE_PATHS; do
-    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" -o /dev/null -w '%{http_code}' --max-redirs 0 "$BASE/$p" 2>/dev/null || echo 000)
+    body="$TMPD/body"
+    code=$(curl -sS -A "$UA" --max-time "$TIMEOUT" --max-redirs 0 -o "$body" \
+        -w '%{http_code}' "$BASE/$p" 2>/dev/null || true)
+    code=${code:-000}
     note=""
     case "$code" in
-        200) note="⚠️ accessible"; record path "$p" fail "accessible (HTTP 200)" ;;
+        200)
+            hash=$(sha256sum "$body" 2>/dev/null | awk '{print $1}')
+            if [ -n "$base_hash" ] && [ "$hash" = "$base_hash" ]; then
+                note="soft-404 / SPA fallback (body identical to unknown-path baseline)"
+                record path "$p" info "http 200 soft-404 (body identical to baseline)"
+            else
+                ok=0; what=""
+                case "$p" in
+                    .git/HEAD)
+                        if grep -qE '^([0-9a-f]{40}|ref: refs/)' "$body" 2>/dev/null; then ok=1; what="git HEAD exposed"; fi ;;
+                    .git/config)
+                        if grep -qE '^\[(core|remote|branch)' "$body" 2>/dev/null; then ok=1; what="git config exposed"; fi ;;
+                    .env|.env.local)
+                        if grep -qE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "$body" 2>/dev/null; then ok=1; what="environment file exposed"; fi ;;
+                    server-status)
+                        if grep -qiE 'Apache Server Status|Server Version:' "$body" 2>/dev/null; then ok=1; what="Apache server-status exposed"; fi ;;
+                    web.config)
+                        if grep -qiE '<configuration|system\.web' "$body" 2>/dev/null; then ok=1; what="IIS web.config exposed"; fi ;;
+                    .htaccess)
+                        if grep -qE 'RewriteEngine|RewriteRule|<IfModule|<Files|Options ' "$body" 2>/dev/null; then ok=1; what="Apache .htaccess exposed"; fi ;;
+                    backup.zip)
+                        if [ "$(head -c 2 "$body" 2>/dev/null)" = "PK" ]; then ok=1; what="zip archive exposed"; fi ;;
+                    api/|vendor/|includes/|admin/|admin/login.php|phpmyadmin/)
+                        # Generic paths: any 200 that is NOT the soft-404 page is
+                        # worth a look, but only as a warning-level exposure.
+                        ok=2; what="HTTP 200 with content different from the soft-404 page" ;;
+                esac
+                case "$ok" in
+                    1) note="⚠️ accessible ($what)"; record path "$p" fail "accessible ($what, HTTP 200)" ;;
+                    2) note="⚠️ HTTP 200 content differs from soft-404 baseline"; record path "$p" warn "accessible? content differs from soft-404 baseline (HTTP 200)" ;;
+                    *) note="HTTP 200 but no matching $p signature (not treated as exposed)"
+                       record path "$p" info "http 200 without expected content signature" ;;
+                esac
+            fi ;;
         301|302|307|308) note="redirect"; record path "$p" info "redirect ($code)" ;;
         403) note="blocked (good)"; record path "$p" ok "blocked (403)" ;;
         404) note="not found (good)"; record path "$p" ok "not found (404)" ;;
