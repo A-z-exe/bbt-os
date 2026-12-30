@@ -624,22 +624,6 @@ def build_actions() -> list[dict]:
         "mkdir -p ~/bbt/audit && xdg-open ~/bbt/audit", gui=True, icon="folder",
         keywords="audit reports open folder")
 
-    # -------------------------------------------------------------- Cred test
-    add("Audit", "Login form password test",
-        "Scope-gated hydra test against an authorized login form (host MUST be in scope.txt)",
-        "bbt-credtest --target <URL>/login --scope ~/scope.txt --authorized --login <USER> "
-        "--wordlist ~/Desktop/crunch_list.txt", "bbt-credtest", icon="key",
-        keywords="hydra login form password credtest scope authorized brute force")
-    add("Audit", "Login form test via Tor",
-        "Same test routed through Tor with proxychains (slow; Tor cannot reach loopback targets)",
-        "bbt-credtest --target <URL>/login --scope ~/scope.txt --authorized --login <USER> "
-        "--wordlist ~/Desktop/crunch_list.txt --tor", "bbt-credtest", icon="key",
-        keywords="hydra tor proxychains onion login form password")
-    add("Audit", "Check target scope",
-        "Does this host/path match ~/scope.txt? Exits 1 when out of scope",
-        "bbt-credtest --check-scope <URL> --scope ~/scope.txt", "bbt-credtest", icon="doc",
-        keywords="scope check gate authorization host path")
-
     # -------------------------------------------------------------- System
     add("System", "Kernel report", "Running kernel, headers and module status",
         "uname -a; echo; ls -1 /lib/modules; echo; "

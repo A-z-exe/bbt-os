@@ -32,7 +32,7 @@ Kali tooling, repositories and updates keep working normally.
 | **Android** | adb, fastboot, apktool, jadx + JADX GUI, apksigner, dex2jar, jd-gui, scrcpy, frida-tools, objection, MobSF (Docker), `bbt-android-recovery` for device state, data copy and owned-device lock removal |
 | **Windows / AD** | Impacket, NetExec, Evil-WinRM, Responder, Enum4linux-ng, BloodHound.py |
 | **Smart card / NFC** | PC/SC readers (`pcsc_scan`, OpenSC), ATR and PKCS#15/PIV certificates, NFC tag scan, NDEF read/write and MIFARE dump (authorized cards only) |
-| **Workflows** | `bbt-auto`: autonomous chain that detects the target kind (web, internal network/AD, IoT/smart home, local system, APK) and runs recon → vulnerability scan → safe PoC verification → unified report; `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-audit`: passive web security audit (TLS, headers, cookies, redirects, sensitive paths); `bbt-credtest`: scope-gated login-form password test wrapped around hydra with Tor/proxy routing; `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
+| **Workflows** | `bbt-auto`: autonomous chain that detects the target kind (web, internal network/AD, IoT/smart home, local system, APK) and runs recon → vulnerability scan → safe PoC verification → unified report; `bbt-workflow`: matched chains `web`, `wordpress`, `android`, `ad`, every host checked against the scope file; `bbt-surface`: scope-gated header, discovery and JavaScript bundle audit with a report draft; `bbt-audit`: passive web security audit (TLS, headers, cookies, redirects, sensitive paths); `bbt-autohunt`: one-command automated recon → scan → PoC hints → Markdown report |
 | **Bounty / income** | `bbt-bounty`: program workspaces, path-aware scope, report quality gate (PoC, evidence, impact, excluded classes), CVSS v3.1 scoring, submission ledger and per-program earnings |
 | **Kernel / drivers** | headers, DKMS build tools, Wi-Fi/NFC firmware, `cfg80211`/`mac80211`/`nfc` modules, regdb, `rfkill`, open-vm-tools, `bbt-ktune` for reversible scan tuning |
 | **Toolkit** | [BBT Toolkit](https://github.com/A-z-exe/BugBountyToolkit) with scope-gated `-m auto` orchestration |
@@ -608,34 +608,6 @@ Reports are written to `~/bbt/audit-<host>-<time>/report.md` and symlinked
 as `~/bbt/runs/latest-audit`. The launcher has **Audit → Web security audit**,
 **Audit → Audit with report output**, and **Audit → Open audit reports**.
 
-## Login form testing (authorized only)
-
-`bbt-credtest` wraps thc-hydra's `http-post-form` / `https-post-form` module
-behind the same scope and authorization gate as `bbt-audit`. The target must
-match `--scope` and `--authorized` (or typing `AUTHORIZED`) is required before
-any attempt is sent. Defaults are deliberately slow (`-t 1 -W 3`, one login)
-and every run writes hydra's raw output plus `report.md` under
-`~/.local/state/bbt-credtest/`.
-
-```bash
-# Test one login against an authorized in-scope form (HTTP or HTTPS derived from URL)
-bbt-credtest --target https://app.example.com/login --scope ~/scope.txt \
-  --authorized --login admin --wordlist ~/Desktop/crunch_list.txt
-
-# Route through Tor (proxychains4) or a specific SOCKS proxy
-bbt-credtest --target https://app.example.com/login --scope ~/scope.txt \
-  --authorized --login admin --tor
-bbt-credtest --target https://app.example.com/login --scope ~/scope.txt \
-  --authorized --login admin --proxy socks5://127.0.0.1:9050
-
-# Check scope only (exit 1 when outside scope)
-bbt-credtest --check-scope https://app.example.com/login --scope ~/scope.txt
-```
-
-Tune the form with `--user-field`, `--pass-field`, `--fail-string`,
-`--form-params`, `--form-path`, `--logins FILE`, `-t/--tasks` and
-`--wait`. Only test login forms you own or are explicitly authorized to test.
-
 ## Bounty workspace
 
 `bbt-bounty` is the part that turns a run into income: one folder per program,
@@ -854,7 +826,7 @@ menu/                   GTK launcher and desktop entry
 modules/                web, wifi, workflows, kernel, android, windows, smartcard, mobsf, bbt, audit, desktop, lockscreen, branding, boot
 packages/               apt package manifests per tool group
 payloads/windows/       SmartCardRdp/SmartCardRelay.exe helpers, sources and manifests
-scripts/                bbt-wifi, bbt-workflow, bbt-surface, bbt-auto, bbt-intel, bbt-credtest, bbt-bounty, bbt-access, bbt-ktune, bbt-android-recovery, bbt-os-doctor, wallpaper, cursor, account, smart card, installer, MobSF helper
+scripts/                bbt-wifi, bbt-workflow, bbt-surface, bbt-bounty, bbt-access, bbt-ktune, bbt-android-recovery, bbt-os-doctor, wallpaper, cursor, account, smart card, installer, MobSF helper
 share/                  AppImage and .run MIME definitions
 ```
 

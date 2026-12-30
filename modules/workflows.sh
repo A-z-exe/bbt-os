@@ -8,7 +8,6 @@ install_workflows() {
     install -m 755 "$HERE/scripts/bbt-bounty.sh" /usr/local/bin/bbt-bounty
     install -m 755 "$HERE/scripts/bbt-access.sh" /usr/local/bin/bbt-access
     install -m 755 "$HERE/scripts/bbt-audit.sh" /usr/local/bin/bbt-audit
-    install -m 755 "$HERE/scripts/bbt-credtest.sh" /usr/local/bin/bbt-credtest
     install -m 755 "$HERE/scripts/bbt-auto.sh" /usr/local/bin/bbt-auto
     install -d /opt/bbt-os/scripts
     install -m 755 "$HERE/scripts/bbt-auto-report.py" /opt/bbt-os/scripts/bbt-auto-report.py
@@ -22,7 +21,6 @@ install_workflows() {
     ok "bbt-bounty ready: programs, report gate and income ledger"
     ok "bbt-access ready: password-protected web terminal with a public link"
     ok "bbt-audit ready: passive web security audit for authorized targets"
-    ok "bbt-credtest ready: scope-gated web login form password test (hydra + Tor/proxy)"
     ok "bbt-auto ready: autonomous web/network/IoT/system/APK attack chains with unified report"
     ok "bbt-intel ready: Exploit-DB RSS + CISA KEV intelligence for bbt-auto fingerprint matching"
 }
