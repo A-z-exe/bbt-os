@@ -4,6 +4,29 @@ All notable changes to BBT OS are documented in this file.
 
 ## 2.8.3
 
+### Added — bbt-credtest: scope-gated web login form password test
+- New `scripts/bbt-credtest.sh` wraps thc-hydra's `http-post-form` /
+  `https-post-form` module behind the same authorization gate as `bbt-audit`:
+  the target **must** match `--scope` (e.g. `~/scope.txt`) and the operator must
+  pass `--authorized` (or type `AUTHORIZED`) before a single packet is sent.
+- URL-driven: `--target https://host:port/login` derives scheme, host, port and
+  form path automatically; `--user-field` / `--pass-field` / `--fail-string` /
+  `--form-params` / `--form-path` override the defaults (`user`, `pass`,
+  `invalid`).
+- Routing: `--tor` (proxychains4 + `/etc/proxychains4.conf`), `--proxy
+  HOST:PORT` (writes a temporary proxychains conf, supports `socks4://` and
+  `socks5://`), or direct. `--tor` and `--proxy` are mutually exclusive.
+- Conservative by design: `-t 1 -W 3` defaults, one username via `--login` or
+  `--logins FILE`, wordlist defaults to `~/Desktop/crunch_list.txt`.
+- Every run writes a timestamped directory under
+  `~/.local/state/bbt-credtest/` containing hydra's raw `-o` output and a
+  `report.md` recording target, scope, module, form spec, routing, rate and
+  whether a valid pair was found.
+- `--check-scope URL --scope FILE` exits non-zero when out of scope, so it can
+  gate other tooling from scripts or CI.
+- Registered in `modules/workflows.sh` and the launcher's Audit category
+  (login form test, test via Tor, scope check).
+
 ### Added — bbt-audit: caching headers, machine-readable summary and remediation diffing
 - `scripts/bbt-audit.sh` now checks **caching headers** (Cache-Control, Pragma,
   Expires) with cookie-interaction logic: caching of pages that set cookies is
