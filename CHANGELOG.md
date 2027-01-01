@@ -4,6 +4,17 @@ All notable changes to BBT OS are documented in this file.
 
 ## 2.8.3
 
+### Improved — bbt-auto report correlation
+- `scripts/bbt-auto-report.py` now **merges safe-PoC confirmations into the
+  scanner finding they verify**: when `bbt-exploit` confirms a URL (for example
+  `/metrics` exposed by nuclei), the original finding is promoted to
+  `CONFIRMED` with the PoC evidence attached and the synthetic
+  `Confirmed PoC: <slug>` duplicate is dropped. Unconfirmed PoC placeholders
+  are annotated on the matching finding instead of creating extra low rows.
+- Verified against the Juice Shop run: report went from 22 rows (duplicate
+  metrics confirmed + unconfirmed) to 21 rows with a single confirmed
+  `Nuclei: prometheus-metrics` finding on `/metrics`.
+
 ### Added — bbt-audit: caching headers, machine-readable summary and remediation diffing
 - `scripts/bbt-audit.sh` now checks **caching headers** (Cache-Control, Pragma,
   Expires) with cookie-interaction logic: caching of pages that set cookies is

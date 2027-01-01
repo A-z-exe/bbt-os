@@ -570,7 +570,9 @@ requires a content signature (env file, git metadata, Prometheus metrics,
 Swagger/OpenAPI, source map, phpinfo, archive/SQL dump, plain-text config, …)
 and only then writes `CONFIRMED`. Nikto observations are no longer fed into the
 verifier, and INFO-only captures are kept as evidence instead of polluting the
-findings table.
+findings table. When the report is generated, a confirmed PoC is merged into
+the scanner finding for the same URL (so nuclei's `/metrics` match becomes the
+confirmed finding instead of a duplicate `Confirmed PoC:` row).
 
 ## Web security audit (passive)
 

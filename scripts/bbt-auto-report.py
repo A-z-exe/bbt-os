@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 from pathlib import Path
 
 SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -40,6 +41,76 @@ def read_tsv(path: Path):
     return rows
 
 
+def evidence_urls(text: str) -> set[str]:
+    """Return normalised http(s) URLs mentioned in an evidence string."""
+    out = set()
+    for raw in re.findall(r"https?://[^\s|,;)\]}]+", text or ""):
+        out.add(raw.rstrip(".,;:`\"'"))
+    return {u.rstrip("/") for u in out if u}
+
+
+def correlate_confirmations(findings: list[dict]) -> list[dict]:
+    """Merge bbt-exploit safe-PoC rows into the scanner finding they verify.
+
+    A confirmed metrics check arrives as ``Confirmed PoC: <slug>-<n>-generic-poc``
+    while the nuclei/engine row for the same URL is still UNCONFIRMED.  Merge
+    them by URL so the report has one confirmed finding with a reproducible
+    target instead of two competing entries.  Unconfirmed PoC placeholders for
+    the same URL are folded in the same way.
+    """
+    primary: list[dict] = []
+    pocs: list[dict] = []
+    for f in findings:
+        title = f.get("title", "")
+        if title.startswith("Confirmed PoC:") or title.startswith("PoC not confirmed:"):
+            pocs.append(f)
+        else:
+            primary.append(f)
+
+    def find_match(urls: set[str], f: dict) -> dict | None:
+        if not urls:
+            return None
+        for c in primary:
+            if c is f:
+                continue
+            c_urls = evidence_urls(c.get("target", "")) | evidence_urls(c.get("evidence", ""))
+            if urls & c_urls:
+                return c
+        return None
+
+    for poc in pocs:
+        urls = evidence_urls(poc.get("evidence", ""))
+        match = find_match(urls, poc)
+        if not match:
+            continue
+        if poc.get("title", "").startswith("Confirmed PoC:"):
+            if match.get("status") != "CONFIRMED":
+                match["status"] = "CONFIRMED"
+                if SEV_ORDER.get(poc.get("severity", "info"), 9) < SEV_ORDER.get(match.get("severity", "info"), 9):
+                    match["severity"] = poc.get("severity", "info")
+                match["evidence"] = (
+                    (match.get("evidence", "") + " | safe PoC: " + poc.get("evidence", "")).strip(" |")
+                )
+            else:
+                match["evidence"] = (
+                    (match.get("evidence", "") + " | safe PoC: " + poc.get("evidence", "")).strip(" |")
+                )
+            if poc.get("remediation") and not match.get("remediation"):
+                match["remediation"] = poc["remediation"]
+            # Keep the original finding; drop the synthetic PoC duplicate.
+        else:
+            if "PoC not confirmed" not in match.get("evidence", ""):
+                match["evidence"] = (match.get("evidence", "") + " | PoC not confirmed").strip(" |")
+
+    # Any PoC row that did not match an underlying scanner finding stays visible.
+    matched_poc = set()
+    for poc in pocs:
+        if find_match(evidence_urls(poc.get("evidence", "")), poc):
+            matched_poc.add(id(poc))
+    kept_pocs = [p for p in pocs if id(p) not in matched_poc]
+    return primary + kept_pocs
+
+
 def read_text(path: Path, limit: int = 20000) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")[:limit]
@@ -63,6 +134,7 @@ def main() -> int:
     report_dir = out / "report"
     report_dir.mkdir(parents=True, exist_ok=True)
     findings = read_tsv(out / "findings.tsv")
+    findings = correlate_confirmations(findings)
     findings.sort(key=lambda f: (SEV_ORDER.get(f["severity"], 9), 0 if f["status"] == "CONFIRMED" else 1))
 
     counts = {}
